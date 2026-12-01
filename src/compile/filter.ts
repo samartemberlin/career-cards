@@ -19,16 +19,31 @@ export function isRemote(location: string): boolean {
 }
 
 // Postings list several places with these. A comma or a dash stays: "London, UK" and "Remote - US" are one place each.
-const PLACE_SEPARATOR = /[;|/·•]/;
-// These say how, not where, so on their own they can't outweigh a dropped place ("Remote · US").
-const BARE_REMOTE = new Set(['remote', 'homeoffice', 'home office', 'work from home', 'anywhere']);
+const PLACE_SEPARATOR = /[|/·•]/;
+// A part made only of these says how, not where, so it can't outweigh a dropped place ("US · Fully Remote").
+const WORK_MODE_WORDS = new Set([
+  'remote', 'fully', '100', 'first', 'job', 'only', 'hybrid', 'on', 'site', 'onsite', 'home', 'office', 'homeoffice', 'work',
+  'from', 'anywhere',
+]);
+// Some boards write one place as "city · country", so one of these right after a dropped part only qualifies it.
+const COUNTRIES = new Set([
+  'germany', 'deutschland', 'austria', 'osterreich', 'switzerland', 'schweiz', 'united kingdom', 'uk', 'england',
+  'great britain', 'ireland', 'france', 'netherlands', 'belgium', 'denmark', 'sweden', 'spain', 'portugal', 'italy', 'poland',
+  'czechia', 'czech republic', 'united states', 'usa', 'us', 'canada', 'india', 'singapore', 'australia', 'europe', 'europa',
+  'eu', 'emea', 'dach',
+]);
+const isWorkModeOnly = (part: string) => fold(part).split(/[^\p{L}\p{N}]+/u).filter(Boolean).every(w => WORK_MODE_WORDS.has(w));
 
 /** True when one listed place is wanted by itself, whatever else the posting lists. */
 function hasWantedPlace(location: string, places: Compiled['places']): boolean {
-  const parts = location.split(PLACE_SEPARATOR).map(p => p.trim()).filter(Boolean);
-  const has = (part: string, phrases: string[]) => phrases.some(phrase => findPhrase(part, phrase, 'word') !== null);
-  return parts.length > 1 && parts.some(part =>
-    !BARE_REMOTE.has(fold(part)) && !has(part, places.drop) && (places.anywhere || has(part, places.keep)));
+  // ";" ends a place for certain; the other separators may also join a city to its country.
+  return location.split(';').some(group => {
+    const parts = group.split(PLACE_SEPARATOR).map(p => p.trim()).filter(Boolean);
+    const has = (part: string, phrases: string[]) => phrases.some(phrase => findPhrase(part, phrase, 'word') !== null);
+    return parts.some((part, i) =>
+      !isWorkModeOnly(part) && !has(part, places.drop) && (places.anywhere || has(part, places.keep))
+      && !(COUNTRIES.has(fold(part)) && i > 0 && has(parts[i - 1]!, places.drop)));
+  });
 }
 
 export function normEmployment(raw: string | undefined): (typeof EMPLOYMENT)[number] | null {

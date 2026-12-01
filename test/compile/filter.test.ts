@@ -197,7 +197,7 @@ for (const location of [
   'Berlin · Germany · Munich · London · UK',
   'London, UK; Berlin, Germany',
   'London / Berlin',
-  'London | Europe',
+  'London | Berlin',
   'UK • Berlin',
 ]) {
   test(`multi-location: kept because one listed place is wanted: ${location}`, () => {
@@ -215,4 +215,26 @@ for (const location of ['Remote · US', 'US; Home office', 'London · Munich', '
 test('multi-location: anywhere keeps a job with one place that is not dropped', () => {
   const c = compiled({ places: { anywhere: true, keep: [], drop: ['London'] } });
   assert.equal(filter(c)(job({ location: 'London · Lisbon' })), null);
+});
+
+for (const location of [
+  'Munich · Germany', 'München · Deutschland', 'US · Fully Remote', '100% Remote | US', 'US / Remote-first',
+  'Remote job · US', 'US · Hybrid', 'London · On-site',
+]) {
+  test(`multi-location: a country after a dropped city, or a work-mode tag, does not rescue: ${location}`, () => {
+    const c = compiled({ places: { keep: ['Berlin', 'Germany', 'Deutschland', 'Remote', 'Hybrid'], drop: ['Munich', 'München', 'London', 'US'] } });
+    assert.equal(filter(c)(job({ location })), `PLACE_DROPPED: "${location}"`);
+  });
+}
+
+for (const location of ['Munich · Germany · Berlin', 'Germany · Munich', 'Munich · Germany; Berlin · Germany']) {
+  test(`multi-location: a country that is not that qualifier still counts: ${location}`, () => {
+    const c = compiled({ places: { keep: ['Berlin', 'Germany'], drop: ['Munich'] } });
+    assert.equal(filter(c)(job({ location })), null);
+  });
+}
+
+test('multi-location: anywhere does not let a dropped city\'s own country rescue it', () => {
+  const c = compiled({ places: { anywhere: true, keep: [], drop: ['London'] } });
+  assert.equal(filter(c)(job({ location: 'London · United Kingdom' })), 'PLACE_DROPPED: "London · United Kingdom"');
 });

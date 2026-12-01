@@ -31,6 +31,9 @@ one is done, delete it and name it in the PR. Start bigger items with a design n
 7. **Nightly comments on a half-filled board.** `commentOnBadCards` would comment every night. Fix this before any
    user's cron is turned on.
 
+8. **Comma-joined places.** "Berlin, London" or "Berlin or London" is still dropped for London. Splitting on commas
+   would break "London, UK", so this needs a smarter rule.
+
 ## Minor (none blocking)
 
 - **Matching:**
