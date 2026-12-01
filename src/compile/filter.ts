@@ -18,6 +18,19 @@ export function isRemote(location: string): boolean {
   return findPhrase(location, 'remote', 'word') !== null;
 }
 
+// Postings list several places with these. A comma or a dash stays: "London, UK" and "Remote - US" are one place each.
+const PLACE_SEPARATOR = /[;|/·•]/;
+// These say how, not where, so on their own they can't outweigh a dropped place ("Remote · US").
+const BARE_REMOTE = new Set(['remote', 'homeoffice', 'home office', 'work from home', 'anywhere']);
+
+/** True when one listed place is wanted by itself, whatever else the posting lists. */
+function hasWantedPlace(location: string, places: Compiled['places']): boolean {
+  const parts = location.split(PLACE_SEPARATOR).map(p => p.trim()).filter(Boolean);
+  const has = (part: string, phrases: string[]) => phrases.some(phrase => findPhrase(part, phrase, 'word') !== null);
+  return parts.length > 1 && parts.some(part =>
+    !BARE_REMOTE.has(fold(part)) && !has(part, places.drop) && (places.anywhere || has(part, places.keep)));
+}
+
 export function normEmployment(raw: string | undefined): (typeof EMPLOYMENT)[number] | null {
   if (!raw) return null;
   const f = fold(raw.trim()).replace(/[\s\-]+/g, '_');
@@ -49,8 +62,10 @@ export function compiledFilter(c: Compiled, activeProfiles: string[]): (job: Job
     }
 
     // 2. PLACE_DROPPED — evidence is the whole location
-    for (const phrase of c.places.drop) {
-      if (findPhrase(loc, phrase, 'word') !== null) return `PLACE_DROPPED: "${loc}"`;
+    if (!hasWantedPlace(loc, c.places)) {
+      for (const phrase of c.places.drop) {
+        if (findPhrase(loc, phrase, 'word') !== null) return `PLACE_DROPPED: "${loc}"`;
+      }
     }
 
     // 3. PLACE_NOT_KEPT — location present, anywhere false, no keep phrase matches

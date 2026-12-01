@@ -190,3 +190,29 @@ test('normEmployment: befristet / fixed-term → temporary; Werkvertrag / contra
   assert.equal(normEmployment('contractor'), 'contract');
   assert.equal(normEmployment('unbefristet'), null);
 });
+
+const places = () => compiled({ places: { keep: ['Berlin', 'Germany', 'Europe', 'Remote'], drop: ['London', 'UK', 'US', 'Munich'] } });
+
+for (const location of [
+  'Berlin · Germany · Munich · London · UK',
+  'London, UK; Berlin, Germany',
+  'London / Berlin',
+  'London | Europe',
+  'UK • Berlin',
+]) {
+  test(`multi-location: kept because one listed place is wanted: ${location}`, () => {
+    assert.equal(filter(places())(job({ location })), null);
+  });
+}
+
+for (const location of ['Remote · US', 'US; Home office', 'London · Munich', 'London, UK', 'Remote - US']) {
+  test(`multi-location: still dropped: ${location}`, () => {
+    const c = compiled({ places: { keep: ['Berlin', 'Remote', 'Home office'], drop: ['London', 'UK', 'US', 'Munich'] } });
+    assert.equal(filter(c)(job({ location })), `PLACE_DROPPED: "${location}"`);
+  });
+}
+
+test('multi-location: anywhere keeps a job with one place that is not dropped', () => {
+  const c = compiled({ places: { anywhere: true, keep: [], drop: ['London'] } });
+  assert.equal(filter(c)(job({ location: 'London · Lisbon' })), null);
+});
