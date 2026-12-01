@@ -26,12 +26,13 @@ one is done, delete it and name it in the PR. Start bigger items with a design n
    - Then walk the user through their Trello boards.
 5. **Configurable labels.** Let the Profiles board say which labels to put on cards and in which colours: language
    requirements, the user's own wishes, and so on. Today only location and German level get labels.
-6. **Multi-location jobs.** The drop list beats the keep list, so "Berlin · Munich · London" is dropped because of
-   London. A job should be kept when any of its places is kept.
-7. **Time budget.** The first run used 53 of 55 minutes, and facts got 13 jobs. Shorten LinkedIn's minutes, or give
+6. **Time budget.** The first run used 53 of 55 minutes, and facts got 13 jobs. Shorten LinkedIn's minutes, or give
    facts a reserved slice.
-8. **Nightly comments on a half-filled board.** `commentOnBadCards` would comment every night. Fix this before any
+7. **Nightly comments on a half-filled board.** `commentOnBadCards` would comment every night. Fix this before any
    user's cron is turned on.
+
+8. **Comma-joined places.** "Berlin, London" or "Berlin or London" is still dropped for London. Splitting on commas
+   would break "London, UK", so this needs a smarter rule.
 
 ## Minor (none blocking)
 

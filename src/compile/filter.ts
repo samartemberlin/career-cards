@@ -18,6 +18,34 @@ export function isRemote(location: string): boolean {
   return findPhrase(location, 'remote', 'word') !== null;
 }
 
+// Postings list several places with these. A comma or a dash stays: "London, UK" and "Remote - US" are one place each.
+const PLACE_SEPARATOR = /[|/·•]/;
+// A part made only of these says how, not where, so it can't outweigh a dropped place ("US · Fully Remote").
+const WORK_MODE_WORDS = new Set([
+  'remote', 'fully', '100', 'first', 'job', 'only', 'hybrid', 'on', 'site', 'onsite', 'home', 'office', 'homeoffice', 'work',
+  'from', 'anywhere',
+]);
+// Some boards write one place as "city · country", so one of these right after a dropped city only qualifies it.
+const COUNTRIES = new Set([
+  'germany', 'deutschland', 'austria', 'osterreich', 'switzerland', 'schweiz', 'united kingdom', 'uk', 'england',
+  'great britain', 'ireland', 'france', 'netherlands', 'belgium', 'denmark', 'sweden', 'spain', 'portugal', 'italy', 'poland',
+  'czechia', 'czech republic', 'united states', 'usa', 'us', 'canada', 'india', 'singapore', 'australia', 'europe', 'europa',
+  'eu', 'emea', 'dach',
+]);
+const isWorkModeOnly = (part: string) => fold(part).split(/[^\p{L}\p{N}]+/u).filter(Boolean).every(w => WORK_MODE_WORDS.has(w));
+
+/** True when one listed place is wanted by itself, whatever else the posting lists. */
+function hasWantedPlace(location: string, places: Compiled['places']): boolean {
+  // ";" ends a place for certain; the other separators may also join a city to its country.
+  return location.split(';').some(group => {
+    const parts = group.split(PLACE_SEPARATOR).map(p => p.trim()).filter(Boolean);
+    const has = (part: string, phrases: string[]) => phrases.some(phrase => findPhrase(part, phrase, 'word') !== null);
+    return parts.some((part, i) =>
+      !isWorkModeOnly(part) && !has(part, places.drop) && (places.anywhere || has(part, places.keep))
+      && !(COUNTRIES.has(fold(part)) && i > 0 && !COUNTRIES.has(fold(parts[i - 1]!)) && has(parts[i - 1]!, places.drop)));
+  });
+}
+
 export function normEmployment(raw: string | undefined): (typeof EMPLOYMENT)[number] | null {
   if (!raw) return null;
   const f = fold(raw.trim()).replace(/[\s\-]+/g, '_');
@@ -49,8 +77,10 @@ export function compiledFilter(c: Compiled, activeProfiles: string[]): (job: Job
     }
 
     // 2. PLACE_DROPPED — evidence is the whole location
-    for (const phrase of c.places.drop) {
-      if (findPhrase(loc, phrase, 'word') !== null) return `PLACE_DROPPED: "${loc}"`;
+    if (!hasWantedPlace(loc, c.places)) {
+      for (const phrase of c.places.drop) {
+        if (findPhrase(loc, phrase, 'word') !== null) return `PLACE_DROPPED: "${loc}"`;
+      }
     }
 
     // 3. PLACE_NOT_KEPT — location present, anywhere false, no keep phrase matches
