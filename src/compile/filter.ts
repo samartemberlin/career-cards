@@ -25,7 +25,7 @@ const WORK_MODE_WORDS = new Set([
   'remote', 'fully', '100', 'first', 'job', 'only', 'hybrid', 'on', 'site', 'onsite', 'home', 'office', 'homeoffice', 'work',
   'from', 'anywhere',
 ]);
-// Some boards write one place as "city · country", so one of these right after a dropped part only qualifies it.
+// Some boards write one place as "city · country", so one of these right after a dropped city only qualifies it.
 const COUNTRIES = new Set([
   'germany', 'deutschland', 'austria', 'osterreich', 'switzerland', 'schweiz', 'united kingdom', 'uk', 'england',
   'great britain', 'ireland', 'france', 'netherlands', 'belgium', 'denmark', 'sweden', 'spain', 'portugal', 'italy', 'poland',
@@ -42,7 +42,7 @@ function hasWantedPlace(location: string, places: Compiled['places']): boolean {
     const has = (part: string, phrases: string[]) => phrases.some(phrase => findPhrase(part, phrase, 'word') !== null);
     return parts.some((part, i) =>
       !isWorkModeOnly(part) && !has(part, places.drop) && (places.anywhere || has(part, places.keep))
-      && !(COUNTRIES.has(fold(part)) && i > 0 && has(parts[i - 1]!, places.drop)));
+      && !(COUNTRIES.has(fold(part)) && i > 0 && !COUNTRIES.has(fold(parts[i - 1]!)) && has(parts[i - 1]!, places.drop)));
   });
 }
 

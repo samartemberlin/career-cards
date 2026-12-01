@@ -238,3 +238,10 @@ test('multi-location: anywhere does not let a dropped city\'s own country rescue
   const c = compiled({ places: { anywhere: true, keep: [], drop: ['London'] } });
   assert.equal(filter(c)(job({ location: 'London · United Kingdom' })), 'PLACE_DROPPED: "London · United Kingdom"');
 });
+
+for (const location of ['US · Germany', 'UK / Germany', 'US | Europe', 'United Kingdom · Germany', 'United States · Germany · Remote']) {
+  test(`multi-location: one country listed after a dropped country still counts: ${location}`, () => {
+    const c = compiled({ places: { keep: ['Germany', 'Europe', 'Remote'], drop: ['US', 'United States', 'UK', 'United Kingdom'] } });
+    assert.equal(filter(c)(job({ location })), null);
+  });
+}
