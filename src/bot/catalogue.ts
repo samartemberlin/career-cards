@@ -104,5 +104,7 @@ export function matchStatic(comment: string, t: Trigger): StaticMatch {
   if (rest && spec.args === NoArgs) return { kind: 'none' };
   const parsed = spec.args.safeParse(spec.textArgs(rest));
   if (parsed.success) return { kind: 'action', spec, args: parsed.data };
+  // Several words that don't parse ("why exactly do I fit this job?") are a question too; one bad token gets the usage.
+  if (/\s/.test(rest)) return { kind: 'none' };
   return { kind: 'bad_args', spec, message: `Use: ${spec.usage}` };
 }

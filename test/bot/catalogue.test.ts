@@ -115,10 +115,15 @@ test('matchStatic: the bot name is matched literally', () => {
 
 test('matchStatic: arguments', () => {
   assert.deepEqual(action('@bot why https://jobs.example.com/42').args, { link: 'https://jobs.example.com/42' });
-  assert.equal(matchStatic('@bot why the rejection?', T).kind, 'bad_args');
+  assert.equal(matchStatic('@bot why notalink', T).kind, 'bad_args');
+  assert.deepEqual(matchStatic('@bot why the rejection?', T), { kind: 'none' });
+  assert.deepEqual(matchStatic('@bot why exactly do I fit this job?', T), { kind: 'none' });
+  assert.equal(matchStatic('@bot company foo', T).kind, 'bad_args');
+  assert.deepEqual(matchStatic('@bot company what do they do?', T), { kind: 'none' });
   assert.deepEqual(action('@bot feedback  Too senior,\nskip these. ').args, { text: 'Too senior,\nskip these.' });
   assert.equal(matchStatic('@bot feedback', T).kind, 'bad_args');
   assert.equal(matchStatic(`@bot feedback ${'x'.repeat(2001)}`, T).kind, 'bad_args');
+  assert.deepEqual(action('@bot feedback why exactly is this here?').args, { text: 'why exactly is this here?' });
 });
 
 test('matchStatic: a leading keyword works exactly like a leading @<botUsername>', () => {
