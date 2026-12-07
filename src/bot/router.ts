@@ -68,7 +68,7 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
     return { text: SORRY_REPLY() };
   }
 
-  if (spec.router === 'confirm') {
+  if (spec.router === 'confirm' && !spec.dryRun) {
     try {
       const p = proposal({ id: action.id, args: action.args }, ctx.now);
       return { text: proposalText(p), proposal: p };
@@ -87,8 +87,8 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
   }
   try {
     // The router call already counts, so a handler's `uncounted` doesn't apply here: it only keeps the class `model`.
-    const { text, links, uncounted } = await handler(ctx, action.args);
-    return { text, ...(links ? { links } : {}), ...(research && !uncounted ? { cls: 'research' as const } : {}) };
+    const { text, links, uncounted, proposal: p } = await handler(ctx, action.args);
+    return { text, ...(links ? { links } : {}), ...(p ? { proposal: p } : {}), ...(research && !uncounted ? { cls: 'research' as const } : {}) };
   } catch (e) {
     if (ctx.signal.aborted) return { text: TIMEOUT_REPLY };
     ctx.log(`handler ${spec.id} failed on ${ctx.action.id}: ${(e instanceof Error ? `${e.name}: ${e.message}` : String(e)).split('\n')[0]}`);

@@ -5,7 +5,8 @@
 // Every call that takes a board id is checked before any network request is made.
 // Id-addressed reads (card, list, checklist) do one lookup to verify the board.
 // Every write does a fresh lookup (never cached) so a card moved into Originals is caught.
-import type { BotApi, TrelloApi, TCardWithList, TList } from './api.ts';
+import type { BotApi, TrelloApi, TCardWithList, TList, TMember } from './api.ts';
+import { hiddenByRefilter } from './refilter-marker.ts';
 
 export class ScopeError extends Error {
   readonly target: string;
@@ -33,8 +34,8 @@ export class OriginalsWriteError extends Error {
 
 export class ImmutableCardError extends Error {
   readonly cardId: string;
-  constructor(cardId: string) {
-    super(`Write to card ${cardId} rejected: the bot only changes cards it has just created`);
+  constructor(cardId: string, why = 'the bot only changes cards it has just created') {
+    super(`Write to card ${cardId} rejected: ${why}`);
     this.name = 'ImmutableCardError';
     this.cardId = cardId;
   }
@@ -55,6 +56,8 @@ export type Scope = {
   boards: string[];
   /** If set, writes into any list named "Originals" on this board are blocked. */
   profilesBoard?: string;
+  /** The only board `restoreCard` works on; unset, it refuses every card. */
+  jobsBoard?: string;
 };
 
 /** The three boards that make up a user's career-cards workspace. */
@@ -197,6 +200,12 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
       return api.cardComments(cardId, o);
     },
 
+    cardCloseActions: async (cardId) => {
+      const c = await api.card(cardId);
+      assertBoard(c.idBoard);
+      return api.cardCloseActions(cardId);
+    },
+
     boardComments: async (boardId, o) => { assertBoard(boardId); return api.boardComments(boardId, o); },
 
     addBoardMember: async (boardId, memberId) => { assertBoard(boardId); return api.addBoardMember(boardId, memberId); },
@@ -217,6 +226,9 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
 export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
   const inner = scopeClient(api, scope);
   const created = new Set<string>();
+  let self: Promise<TMember> | undefined;
+  // A failed lookup is not kept, so the next call asks again.
+  const myself = () => (self ??= inner.me().catch((e: unknown) => { self = undefined; throw e; }));
 
   return {
     me: () => inner.me(),
@@ -246,7 +258,20 @@ export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
 
     archiveCard: (cardId) => inner.setCardClosed(cardId, true),
 
+    // Comments and close actions are read fresh here, never taken from the caller, so only a card the bot itself hid,
+    // and nobody archived again since, comes back.
+    restoreCard: async (cardId) => {
+      const c = await inner.card(cardId);
+      if (scope.jobsBoard === undefined || c.idBoard !== scope.jobsBoard) throw new ScopeError(c.idBoard);
+      const me = await myself();
+      if (!hiddenByRefilter(await inner.cardComments(cardId), await inner.cardCloseActions(cardId), me.id)) {
+        throw new ImmutableCardError(cardId, 'the bot did not hide it, or it was archived again since');
+      }
+      return inner.setCardClosed(cardId, false);
+    },
+
     cardComments: (cardId, o) => inner.cardComments(cardId, o),
+    cardCloseActions: (cardId) => inner.cardCloseActions(cardId),
     boardComments: (boardId, o) => inner.boardComments(boardId, o),
 
     action: (id) => inner.action(id),
@@ -259,5 +284,6 @@ export function scopeUserBoards(api: TrelloApi, boards: UserBoards): BotApi {
   return scopeBotClient(api, {
     boards: [boards.jobs, boards.profiles, boards.system],
     profilesBoard: boards.profiles,
+    jobsBoard: boards.jobs,
   });
 }

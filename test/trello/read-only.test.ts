@@ -19,6 +19,7 @@ function firstBoardId(rec: Recording): string {
 // All write method names from BotApi (these must each throw DryRunWriteError)
 const WRITE_METHODS = [
   'archiveCard',
+  'restoreCard',
   'attachText',
   'comment',
   'createCard',
@@ -48,6 +49,7 @@ test('readOnlyClient: every write method throws DryRunWriteError and FakeTrello 
   // Verify each write throws DryRunWriteError and names the method
   const calls: Array<[string, () => Promise<unknown>]> = [
     ['archiveCard', () => roApi.archiveCard(existingCardId)],
+    ['restoreCard', () => roApi.restoreCard(existingCardId)],
     ['attachText', () => roApi.attachText(existingCardId, 'cv.md', 'content')],
     ['comment', () => roApi.comment(existingCardId, 'hello')],
     ['createCard', () => roApi.createCard({ idList: jobsListId, name: 'Job', desc: '', pos: 'bottom' })],
@@ -66,7 +68,7 @@ test('readOnlyClient: every write method throws DryRunWriteError and FakeTrello 
   assert.equal(fake.requests.length, requestsBefore, 'FakeTrello must receive no requests from write method calls');
 
   assert.deepEqual(calls.map(([m]) => m), [...WRITE_METHODS]);
-  const reads = ['action', 'me', 'board', 'boardMembers', 'lists', 'list', 'cards', 'allCards', 'card', 'checklist', 'labels', 'cardComments', 'boardComments'];
+  const reads = ['action', 'me', 'board', 'boardMembers', 'lists', 'list', 'cards', 'allCards', 'card', 'checklist', 'labels', 'cardComments', 'cardCloseActions', 'boardComments'];
   assert.deepEqual(Object.keys(roApi).sort(), [...reads, ...WRITE_METHODS].sort(), 'readOnlyClient exposes exactly BotApi');
 });
 

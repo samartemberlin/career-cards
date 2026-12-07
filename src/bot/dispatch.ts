@@ -71,6 +71,7 @@ export function guardWrites(api: BotApi, signal: AbortSignal): BotApi {
     comment: guard(api.comment.bind(api)),
     createCard: guard(api.createCard.bind(api)),
     archiveCard: guard(api.archiveCard.bind(api)),
+    restoreCard: guard(api.restoreCard.bind(api)),
     attachText: guard(api.attachText.bind(api)),
     createList: guard(api.createList.bind(api)),
     createLabel: guard(api.createLabel.bind(api)),
@@ -80,7 +81,7 @@ export function guardWrites(api: BotApi, signal: AbortSignal): BotApi {
 // The check is refused, not the start: serialStarter's `false` claims the slot until the start that follows settles,
 // so refusing that start would leave every later caller "busy" until a restart.
 const guardStarter = (s: RunStarter, signal: AbortSignal): RunStarter => ({
-  isRunning: () => (signal.aborted ? Promise.reject(signal.reason) : s.isRunning()),
+  isRunning: (o) => (signal.aborted ? Promise.reject(signal.reason) : s.isRunning(o)),
   start: (t) => s.start(t),
 });
 
@@ -231,7 +232,7 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
     else {
       confirms = p.pending;
       cls = capClassOf(p.pending.spec);
-      reply = () => runHandler(ctx, p.pending.spec, p.pending.args, cls);
+      reply = () => runHandler({ ...ctx, confirmed: true }, p.pending.spec, p.pending.args, cls);
     }
   } else {
     const { spec, args } = m;

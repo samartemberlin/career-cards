@@ -5,33 +5,26 @@ one is done, delete it and name it in the PR. Start bigger items with a design n
 
 ## Next (from the first user's feedback, 2026-11-17)
 
-1. **Re-filter a run's column from its status card.**
-   - **Ask:** a run wrote 253 cards into one column, which is too many. The user edits the Profiles board, then runs
-     `/bot` on that run's status card to re-apply the filters to that column only.
-   - **Constraints:**
-     - Hidden cards must be able to come back: archive them, never delete them.
-     - With looser filters, the column gets its *own* earlier cards back. It never gets new jobs.
-     - The run needs to remember which jobs it posted. The card keys are already on the cards, archived ones included.
-2. **Fewer cards per run.** 252 cards against the legacy limit of 60 a day. Choose between a per-run card cap (with a
+1. **Fewer cards per run.** 252 cards against the legacy limit of 60 a day. Choose between a per-run card cap (with a
    minimum score) and a lower `scoring_cap`, and show on the Runs card what was cut.
-3. **Free-text bot.**
+2. **Free-text bot.**
    - **Ask:** `/bot why exactly do I fit this job?` should get a real answer. Today it replies with the usage line
      "Use: why <link>".
    - **Approach:** allow free-text questions on a card, but actions still map only onto the fixed command list. The
      router already exists (`src/bot/router.ts`), so extend it rather than add a new path.
-4. **Guided onboarding.** Filling in many cards up front is overwhelming; editing them later is fine.
+3. **Guided onboarding.** Filling in many cards up front is overwhelming; editing them later is fine.
    - Run onboarding as a Q&A, ideally a Claude Code skill: which cities, which sites to watch, what you're looking for.
    - Do the technical setup for the user: create the private repo, generate the Claude token, and set the GitHub secrets
      with `gh`.
    - Then walk the user through their Trello boards.
-5. **Configurable labels.** Let the Profiles board say which labels to put on cards and in which colours: language
+4. **Configurable labels.** Let the Profiles board say which labels to put on cards and in which colours: language
    requirements, the user's own wishes, and so on. Today only location and German level get labels.
-6. **Time budget.** The first run used 53 of 55 minutes, and facts got 13 jobs. Shorten LinkedIn's minutes, or give
+5. **Time budget.** The first run used 53 of 55 minutes, and facts got 13 jobs. Shorten LinkedIn's minutes, or give
    facts a reserved slice.
-7. **Nightly comments on a half-filled board.** `commentOnBadCards` would comment every night. Fix this before any
+6. **Nightly comments on a half-filled board.** `commentOnBadCards` would comment every night. Fix this before any
    user's cron is turned on.
 
-8. **Comma-joined places.** "Berlin, London" or "Berlin or London" is still dropped for London. Splitting on commas
+7. **Comma-joined places.** "Berlin, London" or "Berlin or London" is still dropped for London. Splitting on commas
    would break "London, UK", so this needs a smarter rule.
 
 ## Minor (none blocking)

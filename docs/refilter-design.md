@@ -1,6 +1,6 @@
 # Re-filter a run's column: design
 
-Status: proposed. Backlog item 1.
+Status: built ([refilter.ts](../src/bot/refilter.ts)).
 
 ## Why
 
@@ -35,13 +35,16 @@ narrowed (or widened again) without a new scan, and without losing anything for 
 - **Dry run:** the reply gives "hide N, restore M, unchanged K", the top rules with counts, and up to three examples per
   rule (`dropLines`). If both numbers are 0, it says nothing would change and asks nothing.
 - **Hide:** archive the card and comment `career-cards: hidden by re-filter · RULE: "evidence"`.
-- **Restore:** only a card that is archived, still in that column, and whose newest bot comment is such a hide marker.
+- **Restore:** only a card that is archived, still in that column, whose newest bot re-filter comment is such a hide
+  marker, and whose newest archive was the bot's own, made after that marker. An open card with that marker was brought
+  back by the user and is left alone. A failed archive gets a `career-cards: re-filter hide cancelled` comment.
   It is unarchived and gets `career-cards: restored by re-filter`.
 - **Never touched:** archived cards without a hide marker, cards the user moved to another list, the ℹ️ Run card, and
   cards of other columns.
 - **Dedup:** a hidden card keeps its job key, so the next run does not post that job again.
-- **Overlap:** the command refuses while a run is active (the run lock in `src/run/lock.ts`).
-- **Cost:** one profile compile (one attempt, as in `/bot check`). No scoring calls.
+- **Overlap:** the command refuses while a run is active or its state is unknown, by the check `run` uses
+  (`RunStarter.isRunning`: the platform's active job run, or locally the child and the run lock in `src/run/lock.ts`).
+- **Cost:** one profile compile (one attempt, as in `/bot check`), counted as a model request. No scoring calls.
 
 ## Decisions for the owner
 
@@ -59,4 +62,4 @@ The exact reply wording; whether `refilter` gets a German alias; chunking and ti
 
 `/bot why exactly do I fit this job?` fails because `why` is a fixed verb that wants a link, so any other text gets
 "Use: why <link>". Free text after a fixed verb should go to the router (as `fit why so low?` already does), which can
-then pick `fit`. That is a small separate fix (backlog item 3).
+then pick `fit`. That is a small separate fix ("Free-text bot" in the backlog).

@@ -129,6 +129,7 @@ test('capClassOf maps every catalogue row', () => {
     check_card:       'model',
     show_last_run:    'static',
     start_run:        'static',
+    refilter_column:  'model',
   });
 });
 

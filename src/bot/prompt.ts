@@ -126,6 +126,7 @@ const ARGS_SHAPE: Partial<Record<string, string>> = {
   company_research: `{"topic": one of ${COMPANY_TOPICS.join('|')}}`,
   explain_filter: '{"link": an http(s) URL}',
   record_feedback: `{"text": 1–${FEEDBACK_MAX} chars}`,
+  refilter_column: '{}',
 };
 
 function argsShape(spec: ActionSpec): string {

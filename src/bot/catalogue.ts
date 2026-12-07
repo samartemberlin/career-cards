@@ -19,6 +19,8 @@ export type ActionSpec = {
   usage: string;
   /** The help line: what the action tells the user. */
   about: string;
+  /** A confirm action whose handler answers with its own dry run and proposal, and acts only once confirmed. */
+  dryRun?: true;
 };
 
 export const COMPANY_TOPICS = ['about', 'openings', 'locations', 'news', 'reputation'] as const;
@@ -64,6 +66,14 @@ export const CATALOGUE: ActionSpec[] = [
   simple('check_card', ['check', 'prüfen'], 'reader', 'how tonight\'s run would read this Profiles card.'),
   simple('show_last_run', ['last'], 'code', 'a summary of the latest run, with a link.'),
   { ...simple('start_run', ['run'], 'code', 'starts a manual run.'), router: 'confirm' },
+  {
+    id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'confirm', dryRun: true,
+    // `list` is written by the handler into its own proposal, so `yes` acts on the column it showed; never from the user.
+    args: z.object({ list: z.string().regex(/^[0-9a-f]{24}$/).optional() }).strict(),
+    textArgs: (rest) => (rest ? { text: rest } : {}),
+    usage: 'refilter',
+    about: "on a run's status card or ℹ️ Run card: your current Profiles board applied to that run's column. Shows what it would hide and bring back, and does it on yes.",
+  },
 ];
 
 const BUILTINS = new Map<string, 'help' | 'yes' | 'no'>([['help', 'help'], ['hilfe', 'help'], ['yes', 'yes'], ['ja', 'yes'], ['no', 'no'], ['nein', 'no']]);

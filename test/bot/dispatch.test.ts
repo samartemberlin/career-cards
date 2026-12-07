@@ -132,6 +132,26 @@ test('@samplebot last with no Runs list → No runs yet.', async () => {
   assert.equal(body(posted[0]!), 'No runs yet.');
 });
 
+test('@samplebot refilter → its own dry run as a proposal; yes runs it confirmed', async () => {
+  const s = await ready(setup());
+  const seen: (true | undefined)[] = [];
+  const restore = withHandler('refilter_column', async (ctx) => {
+    seen.push(ctx.confirmed);
+    return ctx.confirmed ? { text: 'Hid 1.' } : { text: 'Hide 1 · restore 0 · unchanged 2', proposal: proposal({ id: 'refilter_column', args: {} }, ctx.now) };
+  });
+  try {
+    const first = await say(s, '@samplebot refilter');
+    assert.equal(first.posted.length, 1);
+    assert.match(body(first.posted[0]!), /^Hide 1 · restore 0 · unchanged 2\n\nReply `\/bot yes` within 24 h/);
+    assert.equal(markerOf(first.posted[0]!).proposal?.action.id, 'refilter_column');
+    const yes = await say(s, '@samplebot yes');
+    assert.deepEqual(yes.posted.map(body), ['Confirmed: refilter.', 'Hid 1.']);
+    assert.deepEqual(seen, [undefined, true]);
+  } finally {
+    restore();
+  }
+});
+
 test('@samplebot run → started, starter.start(manual) called once', async () => {
   const s = await ready(setup());
   const { posted } = await say(s, '@samplebot run');
@@ -491,6 +511,7 @@ test('a timed-out handler cannot write after the timeout; its reply within the g
     const tries: [string, () => Promise<unknown>][] = [
       ['comment', () => ctx.api.comment(JOB_CARD, 'late')],
       ['createList', () => ctx.api.createList(BOARDS.system, 'late', 'bottom')],
+      ['restoreCard', () => ctx.api.restoreCard(JOB_CARD)],
       ['isRunning', () => ctx.starter.isRunning()],
     ];
     for (const [name, f] of tries) await f().catch((e: Error) => { if (e.name === 'AbortError') refused.push(name); });
@@ -498,7 +519,7 @@ test('a timed-out handler cannot write after the timeout; its reply within the g
   });
   try {
     const { posted } = await say(s, '@samplebot last');
-    assert.deepEqual(refused, ['comment', 'createList', 'isRunning']);
+    assert.deepEqual(refused, ['comment', 'createList', 'restoreCard', 'isRunning']);
     assert.deepEqual(s.starts, []);
     assert.deepEqual(posted.map(body), ['late answer']);
   } finally {

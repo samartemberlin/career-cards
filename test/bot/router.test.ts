@@ -268,6 +268,25 @@ test('confirm action: one proposal comment, nothing runs; @samplebot yes then ru
   assert.deepEqual(s.starts, ['manual']);
 });
 
+test('a dry-run confirm action the router picks answers with its own dry run and proposal', async () => {
+  const s = await setup(routed({ id: 'refilter_column', args: {} }));
+  const saved = HANDLERS.refilter_column;
+  const seen: (true | undefined)[] = [];
+  HANDLERS.refilter_column = async (ctx) => {
+    seen.push(ctx.confirmed);
+    return { text: 'Hide 2 · restore 0 · unchanged 5', proposal: { action: { id: 'refilter_column', args: {} }, expires: new Date(ctx.now.getTime() + 3_600_000).toISOString() } };
+  };
+  try {
+    const { posted } = await say(s, '@samplebot please apply my new filters to this column');
+    assert.equal(posted.length, 1);
+    assert.match(body(posted[0]!), /^Hide 2 · restore 0 · unchanged 5\n\nReply `\/bot yes`/);
+    assert.deepEqual(parseMarker(posted[0]!)!.proposal?.action, { id: 'refilter_column', args: {} });
+    assert.deepEqual(seen, [undefined]);
+  } finally {
+    HANDLERS.refilter_column = saved;
+  }
+});
+
 test('a router feedback proposal of 2,000 characters is one comment whose marker parses', async () => {
   const text = `${'Great team, fast replies. '.repeat(80)}`.slice(0, 2000);
   assert.equal(text.length, 2000);
@@ -305,7 +324,7 @@ for (const row of ROUTER_OUTPUTS) {
 }
 
 test('SORRY_REPLY lists the registered verbs', () => {
-  assert.match(SORRY_REPLY(), /^Sorry, I couldn't work that out\. Try again, or use one of: open, legit, needs, fit, cv, deep, company, why, feedback, check, last, run\.$/);
+  assert.match(SORRY_REPLY(), /^Sorry, I couldn't work that out\. Try again, or use one of: open, legit, needs, fit, cv, deep, company, why, feedback, check, last, run, refilter\.$/);
 });
 
 test('over the model cap: the refusal line and no model call', async () => {

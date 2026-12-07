@@ -41,6 +41,7 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 | Migration from samjobs | planned (PR 6) |
 | Router, `needs`, `legit`, `fit`, `cv`, `feedback` | [router.ts](../src/bot/router.ts), [stages/](../src/bot/stages/), [feedback.ts](../src/bot/feedback.ts) |
 | Research: `company`, `deep` | [company.ts](../src/bot/stages/company.ts), [deep.ts](../src/bot/stages/deep.ts), [researcher.ts](../src/bot/stages/researcher.ts) |
+| `refilter`: the current Profiles board applied to one run's column, hiding and bringing back its own cards after `yes` | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
 
 ## Key scenarios
 

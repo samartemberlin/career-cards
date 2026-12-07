@@ -9,8 +9,9 @@ import type { Env, SpawnLike } from '../pipeline/llm.ts';
 import { lockHeld } from '../run/lock.ts';
 import type { RunTrigger } from '../run/stats.ts';
 
-/** PR 5's platform starter implements this too: `isRunning` asks for an active job run, `start` creates one. */
-export type RunStarter = { isRunning(): Promise<boolean>; start(trigger: RunTrigger): Promise<void> };
+/** PR 5's platform starter implements this too: `isRunning` asks for an active job run, `start` creates one.
+ *  `claim: false` only looks: `serialStarter` then takes no slot, so no start has to follow. */
+export type RunStarter = { isRunning(o?: { claim: false }): Promise<boolean>; start(trigger: RunTrigger): Promise<void> };
 
 /** `pid` is the run child's while one runs. */
 export type LocalRunStarter = RunStarter & { pid(): number | undefined };
@@ -47,11 +48,11 @@ export function serialStarter(s: RunStarter): RunStarter {
   let tail: Promise<unknown> = Promise.resolve();
   let claimed = false;
   return {
-    isRunning() {
+    isRunning(o) {
       const check = tail.then(async () => {
         if (claimed) return true;
         const running = await s.isRunning();
-        if (!running) claimed = true;
+        if (!running && o?.claim !== false) claimed = true;
         return running;
       });
       tail = check.catch(() => {});

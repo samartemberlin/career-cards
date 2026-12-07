@@ -14,6 +14,8 @@ import { applyNeeds, checkLegit } from './stages/reader.ts';
 import { cvTips, explainFit } from './stages/advisor.ts';
 import { jobDeepDive } from './stages/deep.ts';
 import { recordFeedback } from './feedback.ts';
+import { refilterColumn } from './refilter.ts';
+import type { Proposal } from './marker.ts';
 import { companyResearch } from './stages/company.ts';
 import type { Openings } from './stages/company.ts';
 import type { UrlGuard } from '../net/safe-fetch.ts';
@@ -51,10 +53,12 @@ export type CommandCtx = {
   comments: TComment[];
   /** The research cap's refusal line, or null: for a research action the router picked, whose comment counts as `model`. */
   researchCap: () => Promise<string | null>;
+  /** Set when a `yes` runs the action: a `dryRun` action then acts instead of proposing. */
+  confirmed?: true;
 };
 
-/** `uncounted`: no model call was made, so the reply does not count against a cap. */
-export type HandlerResult = { text: string; links?: string[]; uncounted?: true };
+/** `uncounted`: no model call was made, so the reply does not count against a cap. `proposal`: from a `dryRun` action. */
+export type HandlerResult = { text: string; links?: string[]; uncounted?: true; proposal?: Proposal };
 export type Handler = (ctx: CommandCtx, args: unknown) => Promise<HandlerResult>;
 
 async function showLastRun(ctx: CommandCtx): Promise<HandlerResult> {
@@ -92,6 +96,7 @@ export const HANDLERS: Partial<Record<string, Handler>> = {
   company_research: companyResearch,
   job_deep_dive: jobDeepDive,
   record_feedback: recordFeedback,
+  refilter_column: refilterColumn,
 };
 
 export function helpText(keyword: string): string {
