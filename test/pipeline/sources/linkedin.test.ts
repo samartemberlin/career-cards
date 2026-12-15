@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { beforeEach, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -235,72 +235,100 @@ test('search: a 429 mid-search is quick-retried; all pages collected', async () 
   assert.ok(!waits.some((w) => w >= 60000));               // no long wait
 });
 
-test('stats: requests, blocks, quick-clear and long-wait counts are tracked correctly', async () => {
-  resetLinkedinStats();
-  // Scenario: first URL takes 2 quick retries (block, block, 200); second URL takes 1 quick retry then 1 long wait then 200
-  const seq1 = [429, 429, 200];
-  const seq2 = [429, 429, 429, 429, 429, 200]; // 4 quick retries exhausted → 1 long wait → 200
-  let call = 0;
-  const fetchImpl = async (): Promise<FetchResult> => {
-    call++;
-    const st = call <= 3 ? (seq1.shift() ?? 200) : (seq2.shift() ?? 200);
-    return res(st, st === 200 ? searchHtml : '');
-  };
-  await fetchLinkedinSearch(
-    { queries: ['A', 'B'], max_pages_per_query: 1, block_waits_minutes: [1], delay_seconds: 0 },
-    { fetchImpl, sleep: async () => {}, log() {}, random: () => 0.5 },
-  );
-  const s = linkedinStats();
-  assert.ok(s.requests >= 9, `requests: ${s.requests}`);           // 3 for A + 6 for B
-  assert.ok(s.blocks >= 6, `blocks: ${s.blocks}`);                 // 2 for A + 4 (quick) + ... for B
-  assert.ok((s.clearsByAttempt[2] ?? 0) >= 1, 'A cleared at quick attempt 2');
-  assert.ok(s.longWaits >= 1, 'B entered at least one long wait');
-  assert.ok(s.quickSleepMs > 0, 'quick sleep tracked');
-  assert.ok(s.longSleepMs > 0, 'long sleep tracked');
-  resetLinkedinStats();
-});
+describe('stats', () => {
+  beforeEach(() => { resetLinkedinStats(); resetLinkedinJdBudget(); });
 
-test('stats: formatter output matches expected shape', async () => {
-  resetLinkedinStats();
-  const seq = [429, 200, 200];
-  const fetchImpl = async (): Promise<FetchResult> => res(seq.shift() ?? 200, seq.length <= 1 ? searchHtml : '');
-  await fetchLinkedinSearch(
-    { queries: ['A'], max_pages_per_query: 1, delay_seconds: 0 },
-    { fetchImpl, sleep: async () => {}, log() {}, random: () => 0.5 },
-  );
-  const line = linkedinReportLine();
-  assert.ok(line.startsWith('linkedin: '), `line: ${line}`);
-  assert.ok(line.includes('requests'), line);
-  assert.ok(line.includes('blocks'), line);
-  assert.ok(line.includes('@1'), `expected @1 in: ${line}`);       // cleared on 1st quick retry
-  assert.ok(line.includes('descriptions: ok'), line);
-  resetLinkedinStats();
-});
+  test('counts are exact for a scripted search fetch', async () => {
+    // A: page 0 → 429, 429, 200 (cleared by quick retry attempt 2)
+    // B: page 0 → 429 ×5, 200 (4 quick retries exhausted → 1 long wait → 200)
+    const seqA = [429, 429, 200];
+    const seqB = [429, 429, 429, 429, 429, 200];
+    let call = 0;
+    const fetchImpl = async (): Promise<FetchResult> => {
+      call++;
+      const st = call <= 3 ? (seqA.shift() ?? 200) : (seqB.shift() ?? 200);
+      return res(st, st === 200 ? searchHtml : '');
+    };
+    await fetchLinkedinSearch(
+      { queries: ['A', 'B'], max_pages_per_query: 1, block_waits_minutes: [1], delay_seconds: 0 },
+      { fetchImpl, sleep: async () => {}, log() {}, random: () => 0.5 },
+    );
+    const s = linkedinStats();
+    assert.equal(s.requests, 9);                    // 3 (A) + 6 (B)
+    assert.equal(s.blocks, 7);                      // 2 (A) + 5 (B)
+    assert.equal(s.blockedRequests, 2);             // 1 URL for A + 1 URL for B
+    assert.deepEqual(s.clearsByAttempt, { 2: 1 });  // A cleared at quick attempt 2; B cleared by long wait
+    assert.equal(s.longWaits, 1);                   // B: 1 long sleep
+    assert.equal(s.quickSleepMs, 6 * 7500);         // 2 (A) + 4 (B) quick sleeps, (5+0.5*5)*1000=7500 each
+    assert.equal(s.longSleepMs, 60000);             // 1 * 60000 * (0.85+0.5*0.3) = 60000
+    assert.equal(s.failed, 0);
+    assert.equal(s.searchStopped, '');
+    assert.equal(s.descriptionsStopped, '');
+  });
 
-test('stats: empty when no LinkedIn requests were made', () => {
-  resetLinkedinStats();
-  assert.equal(linkedinReportLine(), '');
-});
+  test('formatter output matches expected shape (blocked answers on N requests, search + descriptions status)', async () => {
+    // A: page 0 → 429, 200 (cleared by quick retry attempt 1)
+    const seq = [429, 200, 200];
+    const fetchImpl = async (): Promise<FetchResult> => res(seq.shift() ?? 200, seq.length <= 1 ? searchHtml : '');
+    await fetchLinkedinSearch(
+      { queries: ['A'], max_pages_per_query: 1, delay_seconds: 0 },
+      { fetchImpl, sleep: async () => {}, log() {}, random: () => 0.5 },
+    );
+    const line = linkedinReportLine();
+    // 2 HTTP calls, 1 blocked answer on 1 request, cleared by quick retry @1
+    assert.match(line, /^linkedin: 2 requests, 1 blocked answers on 1 requests \(1 cleared by quick retry: 1@1\)/);
+    assert.ok(line.includes('search: ok'), line);
+    assert.ok(line.includes('descriptions: ok'), line);
+  });
 
-test('stats: appendLinkedinStepSummary writes a markdown section to the given file', async () => {
-  resetLinkedinStats();
-  const seq = [429, 200, 200];
-  const fetchImpl = async (): Promise<FetchResult> => res(seq.shift() ?? 200, seq.length <= 1 ? searchHtml : '');
-  await fetchLinkedinSearch(
-    { queries: ['A'], max_pages_per_query: 1, delay_seconds: 0 },
-    { fetchImpl, sleep: async () => {}, log() {}, random: () => 0.5 },
-  );
-  const dir = mkdtempSync(join(tmpdir(), 'linkedin-test-'));
-  const summaryFile = join(dir, 'summary.md');
-  try {
-    appendLinkedinStepSummary(summaryFile);
-    const content = readFileSync(summaryFile, 'utf8');
-    assert.ok(content.includes('## LinkedIn'), `no heading in: ${content}`);
-    assert.ok(content.includes('linkedin: '), `no stats line in: ${content}`);
-  } finally {
-    rmSync(dir, { recursive: true });
-  }
-  resetLinkedinStats();
+  test('empty when no LinkedIn requests were made', () => {
+    assert.equal(linkedinReportLine(), '');
+  });
+
+  test('search block sets both searchStopped and descriptionsStopped', async () => {
+    await fetchLinkedinSearch(
+      { queries: ['A'], block_waits_minutes: [], delay_seconds: 0, quick_retries: 0 },
+      { fetchImpl: async () => res(429), sleep: async () => {}, log() {}, random: () => 0.5 },
+    );
+    const line = linkedinReportLine();
+    assert.ok(line.includes('search: stopped:'), line);
+    assert.ok(line.includes('descriptions: stopped: skipped: search blocked'), line);
+  });
+
+  test('quick_retries: 0 in search propagates to fetchLinkedinJd; first sleep is the long wait', async () => {
+    // Run search with quick_retries: 0; this sets jdQuickRetries to 0 for the rest of the run
+    await fetchLinkedinSearch(
+      { queries: ['A'], max_pages_per_query: 1, block_waits_minutes: [1], delay_seconds: 0, quick_retries: 0 },
+      { fetchImpl: async () => res(200, searchHtml), sleep: async () => {}, log() {}, random: () => 0.5 },
+    );
+    // No stats reset here — that would also reset jdQuickRetries back to the default
+    const waits: number[] = [];
+    await fetchLinkedinJd('1', {
+      fetchImpl: async () => res(429), sleep: async (ms) => { waits.push(ms); },
+      maxWaitMin: 5, random: () => 0.5, log() {},
+    });
+    assert.ok(waits[0]! >= 60000, `expected first sleep to be long wait, got ${waits[0]}`);
+    assert.ok(!waits.some((w) => w >= 5000 && w < 60000), 'no quick sleep expected');
+  });
+
+  test('appendLinkedinStepSummary writes a markdown section to the given file', async () => {
+    const seq = [429, 200, 200];
+    const fetchImpl = async (): Promise<FetchResult> => res(seq.shift() ?? 200, seq.length <= 1 ? searchHtml : '');
+    await fetchLinkedinSearch(
+      { queries: ['A'], max_pages_per_query: 1, delay_seconds: 0 },
+      { fetchImpl, sleep: async () => {}, log() {}, random: () => 0.5 },
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'linkedin-test-'));
+    const summaryFile = join(dir, 'summary.md');
+    try {
+      appendLinkedinStepSummary(summaryFile);
+      const content = readFileSync(summaryFile, 'utf8');
+      assert.ok(content.includes('## LinkedIn'), `no heading in: ${content}`);
+      assert.ok(content.includes('linkedin: '), `no stats line in: ${content}`);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
 });
 
 test('LinkedInBlocked is an Error subclass', () => {

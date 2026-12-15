@@ -7,8 +7,9 @@ rss:
 
 # LinkedIn, public guest endpoints only (no login). Against LinkedIn's terms of service, so the volume is
 # kept small on purpose: 2 pages per query, ~4 s (jittered) between requests, descriptions only for jobs that
-# passed someone's free filters, at most LINKEDIN_JD_CAP per run (default 40; the workflow sets 60 with a 45 min wait budget). A 429/999 answer stops the
-# whole source for that run. Cards are cheap; the per-person filters decide what is worth a fetch.
+# passed someone's free filters, at most LINKEDIN_JD_CAP per run (default 40; the workflow sets 60 with a 45 min wait budget).
+# A 429/999 triggers quick retries (seconds apart), then growing waits; persistent blocks stop the source.
+# Cards are cheap; the per-person filters decide what is worth a fetch.
 # Note: LinkedIn's remote filter is leaky outside Germany ("Worldwide"/"European Union" return local
 # jobs in other countries), so remote search is limited to Germany.
 linkedin:

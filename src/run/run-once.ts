@@ -185,6 +185,8 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
   });
 
   async function finish(state: RunState, extra: Partial<StatusView> = {}): Promise<RunOutcome> {
+    const liLine = linkedinReportLine();
+    if (liLine) log(liLine);
     log(`run ${column}: ${state}${extra.reason ? ` (${extra.reason})` : ''}`);
     if (opts.dryRun) return outcome(view(state, extra));
     try {
@@ -338,8 +340,6 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
     }
     stats.archived = await archiveRunCards(api, index.toArchive, { deadline: t0 + budgetMs - ARCHIVE_MARGIN_MS, log });
 
-    const liLine = linkedinReportLine();
-    if (liLine) log(liLine);
     return await finish('ok');
   }
 }
