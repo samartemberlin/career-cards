@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Override runs-on (JSON string, e.g. '[\"self-hosted\",\"linux\"]'); leave blank to use RUNNER variable or github-hosted"
+        description: "Override runs-on (JSON string, e.g. '[\"self-hosted\",\"career-cards\"]'); leave blank to use RUNNER variable or github-hosted"
         required: false
         type: string
         default: ''

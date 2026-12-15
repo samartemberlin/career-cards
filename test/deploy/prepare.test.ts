@@ -1,55 +1,73 @@
 /**
  * Tests for ops/runner/prepare.sh — cache-keyed setup on self-hosted runners.
  */
-import { describe, it, before } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const prepareScript = join(root, 'ops/runner/prepare.sh');
+const CLI_VERSION = '2.1.322';
+const OPS_SHA = 'aabbccdd1122334455667788990011aabbccdd11';
 
-// Use session scratchpad to avoid /tmp permission issues
-const SCRATCH = '/tmp/claude-1000/s/580765137665/scratchpad';
-
-/**
- * Build a fake bin directory. npm logs calls and creates node_modules.
- * git returns a fixed SHA for rev-parse HEAD:career-ops; intercepts submodule update.
- * All other commands fall through to the system.
- */
+/** Create a fake bin directory. npm honours --prefix; git mocks rev-parse and submodule update. */
 function makeFakeBin(dir: string, npmLog: string, gitLog: string): string {
   const binDir = join(dir, 'fake-bin');
   mkdirSync(binDir, { recursive: true });
 
+  // npm: parse --prefix from args; create node_modules/.bin there for ci; create bin/claude for install -g.
+  // sleep in ci to let parallel runs overlap.
   writeFileSync(
     join(binDir, 'npm'),
     [
       '#!/bin/sh',
       `echo "npm $*" >> "${npmLog}"`,
-      // Fake install: create node_modules in cwd
+      'prefix=""',
+      'prev=""',
+      'for arg in "$@"; do',
+      '  if [ "$prev" = "--prefix" ]; then prefix="$arg"; fi',
+      '  prev="$arg"',
+      'done',
       'case "$1" in',
-      '  ci|install) mkdir -p node_modules ;;',
-      '  install-g|-g) echo "fake claude installed" ;;',
+      '  ci)',
+      '    dir="${prefix:-.}"',
+      '    mkdir -p "$dir/node_modules/.bin"',
+      '    touch "$dir/node_modules/.bin/.keep"',
+      '    sleep 0.1',
+      '    ;;',
+      '  install)',
+      '    if [ -n "$prefix" ]; then',
+      '      mkdir -p "$prefix/bin"',
+      `      printf '#!/bin/sh\\necho "claude ${CLI_VERSION}"\\n' > "$prefix/bin/claude"`,
+      '      chmod +x "$prefix/bin/claude"',
+      '    fi',
+      '    ;;',
       'esac',
       '',
     ].join('\n'),
     { mode: 0o755 },
   );
 
+  // git: return a fixed SHA for rev-parse HEAD:career-ops; intercept submodule update.
   writeFileSync(
     join(binDir, 'git'),
     [
       '#!/bin/sh',
-      // Intercept rev-parse HEAD:career-ops → return a fixed SHA
       'if [ "$1" = "rev-parse" ] && [ "$2" = "HEAD:career-ops" ]; then',
-      '  echo "aabbccdd1122334455667788990011aabbccdd11"',
+      `  echo "${OPS_SHA}"`,
       '  exit 0',
       'fi',
-      // Intercept submodule update: log and create career-ops dir
       'case "$*" in',
-      `  *"submodule update"*) echo "git $*" >> "${gitLog}"; mkdir -p career-ops ;;`,
+      `  *"submodule update"*)`,
+      `    echo "git $*" >> "${gitLog}"`,
+      '    mkdir -p career-ops',
+      '    touch career-ops/scan.mjs',
+      '    touch career-ops/.keep',
+      '    ;;',
       '  *) /usr/bin/git "$@" ;;',
       'esac',
     ].join('\n'),
@@ -59,6 +77,44 @@ function makeFakeBin(dir: string, npmLog: string, gitLog: string): string {
   return binDir;
 }
 
+/** Populate a workspace directory with the minimum files prepare.sh needs. */
+function makeWorkspace(dir: string): void {
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'test', version: '1.0.0' }));
+  writeFileSync(join(dir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
+  writeFileSync(
+    join(dir, '.gitmodules'),
+    '[submodule "career-ops"]\n\tpath = career-ops\n\turl = https://example.com/career-ops\n',
+  );
+  // Simulate post-actions/checkout: career-ops exists as an uninitialised empty dir.
+  mkdirSync(join(dir, 'career-ops'), { recursive: true });
+}
+
+/** Run prepare.sh synchronously; returns { status, stdout, stderr }. */
+function runSync(
+  cwd: string,
+  cacheDir: string,
+  env: NodeJS.ProcessEnv,
+): { status: number; stdout: string; stderr: string } {
+  const r = spawnSync('bash', [prepareScript, cacheDir], { cwd, env, encoding: 'utf8' });
+  return { status: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+}
+
+/** Run prepare.sh asynchronously; resolves when the process exits. */
+function runAsync(
+  cwd: string,
+  cacheDir: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const proc = spawn('bash', [prepareScript, cacheDir], { cwd, env });
+    proc.stdout.on('data', (d: Buffer) => out.push(d.toString()));
+    proc.stderr.on('data', (d: Buffer) => err.push(d.toString()));
+    proc.on('close', (code) => resolve({ status: code ?? 1, stdout: out.join(''), stderr: err.join('') }));
+  });
+}
+
 describe('prepare.sh', () => {
   let workDir: string;
   let cacheDir: string;
@@ -66,86 +122,140 @@ describe('prepare.sh', () => {
   let gitLog: string;
   let fakeBinDir: string;
   let githubPathFile: string;
+  const cleanup: string[] = [];
 
   before(() => {
-    mkdirSync(SCRATCH, { recursive: true });
-    workDir = mkdtempSync(join(SCRATCH, 'prepare-work-'));
-    cacheDir = mkdtempSync(join(SCRATCH, 'prepare-cache-'));
+    workDir = mkdtempSync(join(tmpdir(), 'prepare-work-'));
+    cacheDir = mkdtempSync(join(tmpdir(), 'prepare-cache-'));
+    cleanup.push(workDir, cacheDir);
+
     npmLog = join(workDir, 'npm-calls.log');
     gitLog = join(workDir, 'git-calls.log');
     fakeBinDir = makeFakeBin(workDir, npmLog, gitLog);
     githubPathFile = join(workDir, 'github_path');
+
     writeFileSync(githubPathFile, '');
     writeFileSync(npmLog, '');
     writeFileSync(gitLog, '');
 
-    // package.json and package-lock.json — npm ci needs both; sha256 of lock is the cache key
-    writeFileSync(join(workDir, 'package.json'), JSON.stringify({ name: 'test', version: '1.0.0' }));
-    writeFileSync(join(workDir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }));
-    // .gitmodules — required by prepare.sh so git can resolve the career-ops ref
-    writeFileSync(
-      join(workDir, '.gitmodules'),
-      '[submodule "career-ops"]\n\tpath = career-ops\n\turl = https://example.com/career-ops\n',
-    );
+    makeWorkspace(workDir);
+  });
+
+  after(() => {
+    for (const d of cleanup) {
+      try { rmSync(d, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
   });
 
   it('prepare.sh installs once per key and reuses it', () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PATH: `${fakeBinDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
-      CLAUDE_CLI_VERSION: '2.1.322',
+      CLAUDE_CLI_VERSION: CLI_VERSION,
       GITHUB_PATH: githubPathFile,
       HOME: workDir,
     };
 
-    // First run — should install everything (cache misses)
-    const run1 = spawnSync('bash', [prepareScript, cacheDir], { cwd: workDir, env, encoding: 'utf8' });
+    // First run — all three are cache misses; everything is installed.
+    const run1 = runSync(workDir, cacheDir, env);
     assert.equal(run1.status, 0, `first run failed:\nstdout: ${run1.stdout}\nstderr: ${run1.stderr}`);
 
-    const npmCalls1 = readFileSync(npmLog, 'utf8');
-    const installCount1 = (npmCalls1.match(/npm ci/g) ?? []).length;
-    assert.ok(installCount1 >= 1, `expected at least one npm ci call on first run, got:\n${npmCalls1}`);
-
-    // Reset call logs
-    writeFileSync(npmLog, '');
-    writeFileSync(gitLog, '');
-
-    // Second run — same cache dir; all keys exist; should not reinstall
-    const run2 = spawnSync('bash', [prepareScript, cacheDir], { cwd: workDir, env, encoding: 'utf8' });
+    // Second run — same cacheDir, everything already keyed; nothing is reinstalled.
+    const run2 = runSync(workDir, cacheDir, env);
     assert.equal(run2.status, 0, `second run failed:\nstdout: ${run2.stdout}\nstderr: ${run2.stderr}`);
 
-    const npmCalls2 = readFileSync(npmLog, 'utf8');
-    const installCount2 = (npmCalls2.match(/npm ci/g) ?? []).length;
-    assert.equal(installCount2, 0, `expected no npm ci on second run (cache hit), got:\n${npmCalls2}`);
+    // Total across both runs: exactly 1 npm ci, 1 npm install -g, 1 submodule update.
+    const npmCalls = readFileSync(npmLog, 'utf8');
+    const gitCalls = readFileSync(gitLog, 'utf8');
+    assert.equal((npmCalls.match(/^npm ci\b/gm) ?? []).length, 1, `expected 1 npm ci total:\n${npmCalls}`);
+    assert.equal((npmCalls.match(/^npm install\b/gm) ?? []).length, 1, `expected 1 npm install total:\n${npmCalls}`);
+    assert.equal((gitCalls.match(/submodule update/g) ?? []).length, 1, `expected 1 submodule update total:\n${gitCalls}`);
+
+    // node_modules/.bin is accessible from workspace (symlink into cache entry).
+    assert.ok(
+      existsSync(join(workDir, 'node_modules', '.bin', '.keep')),
+      'workspace node_modules/.bin/.keep should be accessible',
+    );
+
+    // career-ops/scan.mjs is accessible as a real directory, even though career-ops/
+    // pre-existed as an empty directory before the first run.
+    assert.ok(
+      existsSync(join(workDir, 'career-ops', 'scan.mjs')),
+      'workspace career-ops/scan.mjs should be accessible (not a broken symlink into cache)',
+    );
+
+    // GITHUB_PATH received the CLI bin path.
+    const githubPath = readFileSync(githubPathFile, 'utf8');
+    const expectedBin = `${cacheDir}/claude-cli/${CLI_VERSION}/bin`;
+    assert.ok(
+      githubPath.includes(expectedBin),
+      `GITHUB_PATH should contain ${expectedBin}, got:\n${githubPath}`,
+    );
   });
 
-  it('two parallel prepare.sh runs leave one complete cache entry', () => {
-    const freshCache = mkdtempSync(join(SCRATCH, 'prepare-parallel-'));
-    const githubPath2 = join(workDir, 'github_path2');
-    writeFileSync(githubPath2, '');
+  it('two parallel prepare.sh runs leave one complete cache entry', async () => {
+    const freshCache = mkdtempSync(join(tmpdir(), 'prepare-parallel-'));
+    cleanup.push(freshCache);
 
-    const env: NodeJS.ProcessEnv = {
+    // Two independent workspaces sharing freshCache — simulates two jobs racing on first setup.
+    const workDir1 = mkdtempSync(join(tmpdir(), 'prepare-par1-'));
+    const workDir2 = mkdtempSync(join(tmpdir(), 'prepare-par2-'));
+    cleanup.push(workDir1, workDir2);
+
+    const npmLog1 = join(workDir1, 'npm.log');
+    const gitLog1 = join(workDir1, 'git.log');
+    const npmLog2 = join(workDir2, 'npm.log');
+    const gitLog2 = join(workDir2, 'git.log');
+    writeFileSync(npmLog1, '');
+    writeFileSync(gitLog1, '');
+    writeFileSync(npmLog2, '');
+    writeFileSync(gitLog2, '');
+
+    // Each workspace gets its own fake bin so logs don't interleave.
+    const fakeBin1 = makeFakeBin(workDir1, npmLog1, gitLog1);
+    const fakeBin2 = makeFakeBin(workDir2, npmLog2, gitLog2);
+
+    makeWorkspace(workDir1);
+    makeWorkspace(workDir2);
+
+    const ghPath1 = join(workDir1, 'github_path');
+    const ghPath2 = join(workDir2, 'github_path');
+    writeFileSync(ghPath1, '');
+    writeFileSync(ghPath2, '');
+
+    const env1: NodeJS.ProcessEnv = {
       ...process.env,
-      PATH: `${fakeBinDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
-      CLAUDE_CLI_VERSION: '2.1.322',
-      GITHUB_PATH: githubPath2,
-      HOME: workDir,
+      PATH: `${fakeBin1}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      CLAUDE_CLI_VERSION: CLI_VERSION,
+      GITHUB_PATH: ghPath1,
+      HOME: workDir1,
+    };
+    const env2: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${fakeBin2}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      CLAUDE_CLI_VERSION: CLI_VERSION,
+      GITHUB_PATH: ghPath2,
+      HOME: workDir2,
     };
 
-    // Run twice sequentially into the same cache (simulates two rapid runs; mv -T is the atomic guard)
-    const r1 = spawnSync('bash', [prepareScript, freshCache], { cwd: workDir, env, encoding: 'utf8' });
-    const r2 = spawnSync('bash', [prepareScript, freshCache], { cwd: workDir, env, encoding: 'utf8' });
+    // Both run truly in parallel; sleep in fake npm makes their installs overlap.
+    const [r1, r2] = await Promise.all([
+      runAsync(workDir1, freshCache, env1),
+      runAsync(workDir2, freshCache, env2),
+    ]);
 
     assert.equal(r1.status, 0, `parallel run 1 failed:\n${r1.stdout}\n${r1.stderr}`);
     assert.equal(r2.status, 0, `parallel run 2 failed:\n${r2.stdout}\n${r2.stderr}`);
 
-    // The node_modules cache bucket should exist
-    const nmBucket = join(freshCache, 'node_modules');
-    assert.ok(existsSync(nmBucket), 'node_modules cache bucket should exist');
-
-    // No .tmp. dirs should survive (the script cleans them up when target already exists)
-    const entries = readdirSync(nmBucket);
-    const tmpEntries = entries.filter((e) => e.includes('.tmp.'));
-    assert.equal(tmpEntries.length, 0, `no tmp dirs should remain after runs, found: ${tmpEntries.join(', ')}`);
+    // Each cache bucket should have exactly one keyed entry and no .tmp. leftovers.
+    for (const kind of ['node_modules', 'claude-cli', 'career-ops'] as const) {
+      const bucket = join(freshCache, kind);
+      assert.ok(existsSync(bucket), `cache bucket ${kind} should exist`);
+      const entries = readdirSync(bucket);
+      const tmpLeft = entries.filter((e) => e.includes('.tmp.'));
+      assert.equal(tmpLeft.length, 0, `no .tmp. dirs should remain in ${kind}, found: ${tmpLeft.join(', ')}`);
+      const realEntries = entries.filter((e) => !e.includes('.tmp.'));
+      assert.equal(realEntries.length, 1, `expected exactly 1 entry in ${kind}, got: ${realEntries.join(', ')}`);
+    }
   });
 });
