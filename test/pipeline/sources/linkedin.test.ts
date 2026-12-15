@@ -369,19 +369,12 @@ test('linkedinFetch routes requests through LINKEDIN_PROXY', async () => {
   const srv = createServer();
   srv.on('connect', (req, socket) => {
     const host = (req.url ?? '').replace(/:80$/, ''); // "example.test:80" → "example.test"
-    socket.write('HTTP/1.1 200 Connection Established
-
-');
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     socket.once('data', (data) => {
-      const firstLine = data.toString().split('
-')[0] ?? '';  // "GET /x HTTP/1.1"
+      const firstLine = data.toString().split('\r\n')[0] ?? '';  // "GET /x HTTP/1.1"
       const [method, path] = firstLine.split(' ');
       sawRequest = `${method} http://${host}${path}`;            // "GET http://example.test/x"
-      socket.write('HTTP/1.1 200 OK
-Content-Length: 10
-Connection: close
-
-proxy-body');
+      socket.write('HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nproxy-body');
       socket.end();
     });
   });
