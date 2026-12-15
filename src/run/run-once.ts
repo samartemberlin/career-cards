@@ -25,6 +25,7 @@ import { activeProfileNames, compileUser } from './profiles.ts';
 import type { ScanOutput } from './scan.ts';
 import { buildScanPlan, loadDefaults } from './sources-plan.ts';
 import type { Defaults, ScanPlan } from './sources-plan.ts';
+import { linkedinReportLine } from '../pipeline/sources/linkedin.ts';
 import { emptyStats } from './stats.ts';
 import type { RunState, RunStats, RunTrigger } from './stats.ts';
 import type { RunLock } from './lock.ts';
@@ -337,6 +338,8 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
     }
     stats.archived = await archiveRunCards(api, index.toArchive, { deadline: t0 + budgetMs - ARCHIVE_MARGIN_MS, log });
 
+    const liLine = linkedinReportLine();
+    if (liLine) log(liLine);
     return await finish('ok');
   }
 }

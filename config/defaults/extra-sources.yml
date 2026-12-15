@@ -15,6 +15,7 @@ linkedin:
   enabled: true
   recency_days: 3            # survives one missed night; dedup against data/seen does the rest
   max_pages_per_query: 2
+  quick_retries: 4                      # 429s are momentary; 4 quick retries (5-10 s each) before the growing-wait schedule
   block_waits_minutes: [1, 3, 7, 15]   # a 429/999 is waited out and retried, not given up on (GitHub IPs may be throttled)
   max_total_minutes: 40      # whole LinkedIn search; whatever was collected until then is kept
   delay_seconds: 4           # 2 s got a 429 after ~30 requests (2026-10-11); a run makes ~50-60
