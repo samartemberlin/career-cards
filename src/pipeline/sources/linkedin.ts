@@ -21,14 +21,41 @@ export class LinkedInBlocked extends Error {}
 /** Proxy is configured but unreachable; a subclass of LinkedInBlocked so the existing stop path handles it. */
 export class LinkedInProxyDown extends LinkedInBlocked {}
 
-/** Returns global `fetch` when no proxy is set; returns an undici fetch bound to `ProxyAgent(proxy)` when it is. */
+// One ProxyAgent per proxy URL; creating a new one per call would open a new connection pool each time.
+const proxyAgentCache = new Map<string, ProxyAgent>();
+
+// Walks the error cause chain; returns the matching error's message if proxy-down is detected.
+// Returns the cause's own message rather than the proxy URL — the URL may carry credentials.
+function proxyDownMessage(e: unknown): string | null {
+  for (let cur: unknown = e; cur != null; cur = (cur as { cause?: unknown }).cause) {
+    if (typeof cur !== 'object') break;
+    const code = (cur as { code?: string }).code ?? '';
+    const msg = (cur as { message?: string }).message ?? '';
+    if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'ECONNRESET') return msg;
+    if (code === 'UND_ERR_PRX_CONN') return msg;
+    if (code === 'UND_ERR_ABORTED' && msg.startsWith('Proxy response')) return msg;
+  }
+  return null;
+}
+
+/** Returns global `fetch` when no proxy is set; returns an undici fetch routed through `ProxyAgent(proxy)` when it is. */
 export function linkedinFetch(env?: { LINKEDIN_PROXY?: string }): FetchLike {
   const proxy = env?.LINKEDIN_PROXY;
   if (!proxy) return fetch as FetchLike;
-  const agent = new ProxyAgent(proxy);
+  const cached = proxyAgentCache.get(proxy);
+  const agent = cached ?? new ProxyAgent(proxy);
+  if (!cached) proxyAgentCache.set(proxy, agent);
   // The global and undici RequestInit types diverge in their BodyInit definitions; our callers
   // never send a body on LinkedIn requests, so the double-cast is safe.
-  return (url, init) => undiciFetch(url, { ...init, dispatcher: agent } as unknown as Parameters<typeof undiciFetch>[1]) as unknown as ReturnType<FetchLike>;
+  return async (url, init) => {
+    try {
+      return await undiciFetch(url, { ...init, dispatcher: agent } as unknown as Parameters<typeof undiciFetch>[1]) as unknown as ReturnType<FetchLike>;
+    } catch (e) {
+      const msg = proxyDownMessage(e);
+      if (msg !== null) throw new LinkedInProxyDown(`proxy down: ${msg}`);
+      throw e;
+    }
+  };
 }
 
 // ---- per-run stats ----------------------------------------------------------
@@ -169,7 +196,12 @@ async function getPatient(url: string, opts: PatientOpts): Promise<string> {
     }
     catch (e) {
       pendingQuickRetry = 0;
-      if (e instanceof LinkedInProxyDown) throw e;
+      if (e instanceof LinkedInProxyDown) {
+        liStats.blocks++;
+        if (!hadBlock) { liStats.blockedRequests++; hadBlock = true; }
+        liStats.failed++;
+        throw e;
+      }
       const blocked = e instanceof LinkedInBlocked;
       const transient = blocked || /^HTTP 5\d\d$|fetch failed|timeout|aborted/i.test((e as Error).message);
       if (!transient) throw e;
@@ -203,17 +235,7 @@ async function getPatient(url: string, opts: PatientOpts): Promise<string> {
 }
 
 async function get(url: string, fetchImpl: FetchLike): Promise<string> {
-  let res: Awaited<ReturnType<FetchLike>>;
-  try {
-    res = await fetchImpl(url, { headers: { 'user-agent': UA, 'accept-language': 'de-DE,de;q=0.9,en;q=0.8' }, signal: AbortSignal.timeout(25000) });
-  } catch (e) {
-    if (e instanceof LinkedInProxyDown) throw e;
-    const code = (e as { code?: string })?.code ?? (e as { cause?: { code?: string } })?.cause?.code;
-    if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'ECONNRESET') {
-      throw new LinkedInProxyDown(`proxy down: ${(e as Error).message}`);
-    }
-    throw e;
-  }
+  const res = await fetchImpl(url, { headers: { 'user-agent': UA, 'accept-language': 'de-DE,de;q=0.9,en;q=0.8' }, signal: AbortSignal.timeout(25000) });
   if (res.status === 429 || res.status === 999) throw new LinkedInBlocked(`LinkedIn answered HTTP ${res.status} (rate limited)`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.text();
