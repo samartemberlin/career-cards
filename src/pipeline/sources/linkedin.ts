@@ -4,6 +4,7 @@
 // jobs that survived free filters and a per-run cap. On a block (429/999) a few quick retries
 // (seconds apart) are tried first, then growing waits; if those are all exhausted the source stops.
 import { appendFileSync } from 'node:fs';
+import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import { htmlToText, decodeEntities } from '../html.ts';
 import type { FetchLike } from '../jd.ts';
 import type { ScanRow, SourceError, SourceResult } from './types.ts';
@@ -17,6 +18,18 @@ const DEFAULT_WAITS_MIN = [1, 3, 7, 15]; // between retries of a blocked request
 const DEFAULT_QUICK_RETRIES = 4; // LinkedIn's blocks are momentary; a few quick retries (seconds) exhaust them before the long-wait schedule
 
 export class LinkedInBlocked extends Error {}
+/** Proxy is configured but unreachable; a subclass of LinkedInBlocked so the existing stop path handles it. */
+export class LinkedInProxyDown extends LinkedInBlocked {}
+
+/** Returns global `fetch` when no proxy is set; returns an undici fetch bound to `ProxyAgent(proxy)` when it is. */
+export function linkedinFetch(env?: { LINKEDIN_PROXY?: string }): FetchLike {
+  const proxy = env?.LINKEDIN_PROXY;
+  if (!proxy) return fetch as FetchLike;
+  const agent = new ProxyAgent(proxy);
+  // The global and undici RequestInit types diverge in their BodyInit definitions; our callers
+  // never send a body on LinkedIn requests, so the double-cast is safe.
+  return (url, init) => undiciFetch(url, { ...init, dispatcher: agent } as unknown as Parameters<typeof undiciFetch>[1]) as unknown as ReturnType<FetchLike>;
+}
 
 // ---- per-run stats ----------------------------------------------------------
 
@@ -156,6 +169,7 @@ async function getPatient(url: string, opts: PatientOpts): Promise<string> {
     }
     catch (e) {
       pendingQuickRetry = 0;
+      if (e instanceof LinkedInProxyDown) throw e;
       const blocked = e instanceof LinkedInBlocked;
       const transient = blocked || /^HTTP 5\d\d$|fetch failed|timeout|aborted/i.test((e as Error).message);
       if (!transient) throw e;
@@ -189,7 +203,17 @@ async function getPatient(url: string, opts: PatientOpts): Promise<string> {
 }
 
 async function get(url: string, fetchImpl: FetchLike): Promise<string> {
-  const res = await fetchImpl(url, { headers: { 'user-agent': UA, 'accept-language': 'de-DE,de;q=0.9,en;q=0.8' }, signal: AbortSignal.timeout(25000) });
+  let res: Awaited<ReturnType<FetchLike>>;
+  try {
+    res = await fetchImpl(url, { headers: { 'user-agent': UA, 'accept-language': 'de-DE,de;q=0.9,en;q=0.8' }, signal: AbortSignal.timeout(25000) });
+  } catch (e) {
+    if (e instanceof LinkedInProxyDown) throw e;
+    const code = (e as { code?: string })?.code ?? (e as { cause?: { code?: string } })?.cause?.code;
+    if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'ECONNRESET') {
+      throw new LinkedInProxyDown(`proxy down: ${(e as Error).message}`);
+    }
+    throw e;
+  }
   if (res.status === 429 || res.status === 999) throw new LinkedInBlocked(`LinkedIn answered HTTP ${res.status} (rate limited)`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.text();
@@ -215,7 +239,7 @@ export async function fetchLinkedinSearch(
   cfg: LinkedInConfig,
   opts: { fetchImpl?: FetchLike; sleep?: (ms: number) => Promise<void>; log?: (msg: string) => void; random?: () => number } = {},
 ): Promise<SourceResult> {
-  const { fetchImpl = fetch as FetchLike, sleep = sleepMs, log = console.error, random = Math.random } = opts;
+  const { fetchImpl = linkedinFetch(process.env), sleep = sleepMs, log = console.error, random = Math.random } = opts;
   const errors: SourceError[] = [];
   const rows: ScanRow[] = [];
   const seen = new Set<string>();
@@ -287,7 +311,7 @@ type FetchLinkedinJdOpts = {
  */
 export async function fetchLinkedinJd(id: string, opts: FetchLinkedinJdOpts = {}): Promise<string | null> {
   const {
-    fetchImpl = fetch as FetchLike,
+    fetchImpl = linkedinFetch(process.env),
     sleep = sleepMs,
     cap = 40,
     gapMs = 2000,
