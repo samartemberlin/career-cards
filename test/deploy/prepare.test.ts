@@ -3,9 +3,18 @@
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  readdirSync,
+  rmSync,
+  lstatSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync, spawn } from 'node:child_process';
+import { spawnSync, spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -13,6 +22,9 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const prepareScript = join(root, 'ops/runner/prepare.sh');
 const CLI_VERSION = '2.1.322';
 const OPS_SHA = 'aabbccdd1122334455667788990011aabbccdd11';
+
+// Resolve the real git before any PATH overrides so the fake falls through correctly.
+const REAL_GIT = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 
 /** Create a fake bin directory. npm honours --prefix; git mocks rev-parse and submodule update. */
 function makeFakeBin(dir: string, npmLog: string, gitLog: string): string {
@@ -52,7 +64,8 @@ function makeFakeBin(dir: string, npmLog: string, gitLog: string): string {
     { mode: 0o755 },
   );
 
-  // git: return a fixed SHA for rev-parse HEAD:career-ops; intercept submodule update.
+  // git: return a fixed SHA for rev-parse HEAD:career-ops; intercept submodule update;
+  // fall through to the real git (resolved at module load) for everything else.
   writeFileSync(
     join(binDir, 'git'),
     [
@@ -68,7 +81,7 @@ function makeFakeBin(dir: string, npmLog: string, gitLog: string): string {
       '    touch career-ops/scan.mjs',
       '    touch career-ops/.keep',
       '    ;;',
-      '  *) /usr/bin/git "$@" ;;',
+      `  *) "${REAL_GIT}" "$@" ;;`,
       'esac',
     ].join('\n'),
     { mode: 0o755 },
@@ -139,6 +152,9 @@ describe('prepare.sh', () => {
     writeFileSync(gitLog, '');
 
     makeWorkspace(workDir);
+    // Simulate stale content from a previous pin sitting in career-ops/.
+    // prepare.sh must not let it bleed into the new cache entry.
+    writeFileSync(join(workDir, 'career-ops', 'stale-previous-pin.mjs'), '// left by old version');
   });
 
   after(() => {
@@ -156,32 +172,61 @@ describe('prepare.sh', () => {
       HOME: workDir,
     };
 
-    // First run — all three are cache misses; everything is installed.
+    // ── Run 1: all three are cache misses; everything is installed ────────────
+
     const run1 = runSync(workDir, cacheDir, env);
     assert.equal(run1.status, 0, `first run failed:\nstdout: ${run1.stdout}\nstderr: ${run1.stderr}`);
 
-    // Second run — same cacheDir, everything already keyed; nothing is reinstalled.
+    // Stale file from a previous pin must not appear in workspace or in the cache entry.
+    assert.ok(
+      !existsSync(join(workDir, 'career-ops', 'stale-previous-pin.mjs')),
+      'stale file must not be in workspace career-ops/ after cache build',
+    );
+    const opsEntry = join(cacheDir, 'career-ops', OPS_SHA);
+    assert.ok(
+      !existsSync(join(opsEntry, 'stale-previous-pin.mjs')),
+      'stale file must not be in the cache entry',
+    );
+
+    // ── Run 2: same cacheDir — cache hit; nothing is reinstalled ─────────────
+
+    // Reset career-ops/ to an empty dir before run 2, mirroring what git clean
+    // does on each checkout. This makes the cache-hit path load from the cache
+    // (not from the files left by run 1), so the assertion is non-vacuous.
+    rmSync(join(workDir, 'career-ops'), { recursive: true, force: true });
+    mkdirSync(join(workDir, 'career-ops'), { recursive: true });
+
     const run2 = runSync(workDir, cacheDir, env);
     assert.equal(run2.status, 0, `second run failed:\nstdout: ${run2.stdout}\nstderr: ${run2.stderr}`);
 
-    // Total across both runs: exactly 1 npm ci, 1 npm install -g, 1 submodule update.
+    // ── Counts ────────────────────────────────────────────────────────────────
+
+    // Total across both runs: exactly 1 of each install.
     const npmCalls = readFileSync(npmLog, 'utf8');
     const gitCalls = readFileSync(gitLog, 'utf8');
     assert.equal((npmCalls.match(/^npm ci\b/gm) ?? []).length, 1, `expected 1 npm ci total:\n${npmCalls}`);
     assert.equal((npmCalls.match(/^npm install\b/gm) ?? []).length, 1, `expected 1 npm install total:\n${npmCalls}`);
     assert.equal((gitCalls.match(/submodule update/g) ?? []).length, 1, `expected 1 submodule update total:\n${gitCalls}`);
 
-    // node_modules/.bin is accessible from workspace (symlink into cache entry).
+    // ── Workspace after run 2 (cache hit) ────────────────────────────────────
+
+    // node_modules/.bin accessible from workspace (symlink into cache entry).
     assert.ok(
       existsSync(join(workDir, 'node_modules', '.bin', '.keep')),
       'workspace node_modules/.bin/.keep should be accessible',
     );
 
-    // career-ops/scan.mjs is accessible as a real directory, even though career-ops/
-    // pre-existed as an empty directory before the first run.
+    // career-ops/scan.mjs accessible as a real directory even though career-ops/
+    // was reset to an empty dir before run 2 (cache-hit path, not vacuous).
     assert.ok(
       existsSync(join(workDir, 'career-ops', 'scan.mjs')),
-      'workspace career-ops/scan.mjs should be accessible (not a broken symlink into cache)',
+      'workspace career-ops/scan.mjs should be restored from cache on hit',
+    );
+    // career-ops must be a real directory, not a symlink.
+    assert.equal(
+      lstatSync(join(workDir, 'career-ops')).isSymbolicLink(),
+      false,
+      'career-ops must be a real directory, not a symlink',
     );
 
     // GITHUB_PATH received the CLI bin path.

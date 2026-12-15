@@ -90,6 +90,8 @@ if [[ ! -d "$OPS_ENTRY" ]]; then
   echo "prepare: fetching career-ops (key $OPS_KEY)"
   OPS_TMP="$OPS_ENTRY.tmp.$$"
   mkdir -p "$OPS_TMP"
+  # Clear any stale content left by a previous pin before fetching the new commit.
+  rm -rf career-ops
   git -c protocol.version=2 submodule update --init --depth=1 career-ops
   # Mirror the hosted workflow's cache: exclude .git, docs, tests.
   cp -a career-ops/. "$OPS_TMP/"
