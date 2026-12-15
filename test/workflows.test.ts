@@ -284,3 +284,102 @@ describe('template run: retry inputs', () => {
     assert.ok(raw.includes('# schedule:') || raw.includes('#   - cron:'), 'template run should have commented-out schedule');
   });
 });
+
+describe('runner input: reusable workflows', () => {
+  it('every job runs-on fromJSON(inputs.runner), default "\\"ubuntu-latest\\""', () => {
+    for (const [name, wf] of [['bot', reusableBot], ['run', reusableRun]] as const) {
+      const on = wf['on'] as Record<string, unknown>;
+      const wc = on['workflow_call'] as Record<string, unknown>;
+      const inputs = wc['inputs'] as Record<string, unknown>;
+      const runnerInput = inputs['runner'] as Record<string, unknown> | undefined;
+      assert.ok(runnerInput, `reusable ${name} should have a runner input`);
+      assert.equal(runnerInput['type'], 'string', `reusable ${name} runner input must be string`);
+      assert.equal(runnerInput['default'], '"ubuntu-latest"', `reusable ${name} runner default must be '"ubuntu-latest"'`);
+
+      const jobs = wf['jobs'] as Record<string, Record<string, unknown>>;
+      for (const [jobName, job] of Object.entries(jobs)) {
+        assert.equal(
+          job['runs-on'],
+          '${{ fromJSON(inputs.runner) }}',
+          `reusable ${name} job ${jobName} must use runs-on: \${{ fromJSON(inputs.runner) }}`,
+        );
+      }
+    }
+  });
+});
+
+describe('runner input: template callers', () => {
+  it('template callers pass runner with RUNNER and ubuntu-latest fallbacks', () => {
+    for (const [name, wf] of [['bot', templateBot], ['run', templateRun]] as const) {
+      const on = wf['on'] as Record<string, unknown>;
+      const wd = on['workflow_dispatch'] as Record<string, unknown>;
+      const inputs = wd['inputs'] as Record<string, unknown> | undefined;
+      assert.ok(inputs && 'runner' in inputs, `template ${name} workflow_dispatch should declare runner input`);
+      const runnerInput = inputs['runner'] as Record<string, unknown>;
+      assert.equal(runnerInput['type'], 'string', `template ${name} runner input must be string`);
+      assert.equal(runnerInput['default'], '', `template ${name} runner input default must be empty string`);
+      assert.equal(runnerInput['required'], false, `template ${name} runner input must not be required`);
+
+      const job = callerJob(wf);
+      const withInputs = job['with'] as Record<string, unknown>;
+      assert.equal(
+        withInputs['runner'],
+        "${{ inputs.runner || vars.RUNNER || '\"ubuntu-latest\"' }}",
+        `template ${name} must pass runner with RUNNER and ubuntu-latest fallbacks`,
+      );
+    }
+  });
+});
+
+describe('runner input: conditional setup steps', () => {
+  it('hosted-only setup steps are skipped on self-hosted and prepare.sh runs there', () => {
+    for (const [name, wf] of [['bot', reusableBot], ['run', reusableRun]] as const) {
+      const jobs = wf['jobs'] as Record<string, Record<string, unknown>>;
+      // Check the main job (handle for bot, run for run)
+      const mainJobName = name === 'bot' ? 'handle' : 'run';
+      const job = jobs[mainJobName]!;
+      const steps = job['steps'] as Record<string, unknown>[];
+
+      // Steps with no prior condition: must have exactly if: runner.environment == 'github-hosted'
+      const simpleHostedStepNames = [
+        'Cache career-ops',
+        'Install dependencies',
+        'Cache claude CLI',
+        'Add claude CLI to PATH and print versions',
+      ];
+      for (const stepName of simpleHostedStepNames) {
+        const step = steps.find((s) => s['name'] === stepName);
+        assert.ok(step, `reusable ${name} should have step "${stepName}"`);
+        assert.equal(
+          step!['if'],
+          "runner.environment == 'github-hosted'",
+          `step "${stepName}" in reusable ${name} must have if: runner.environment == 'github-hosted'`,
+        );
+      }
+      // Steps that had a prior condition combine the hosted guard with their original check
+      for (const stepName of ['Fetch career-ops (cache miss)', 'Install claude CLI']) {
+        const step = steps.find((s) => s['name'] === stepName);
+        assert.ok(step, `reusable ${name} should have step "${stepName}"`);
+        assert.ok(
+          String(step!['if']).includes("runner.environment == 'github-hosted'"),
+          `step "${stepName}" in reusable ${name} must include the hosted environment guard`,
+        );
+      }
+
+      // There must be a prepare.sh step for self-hosted
+      const prepareStep = steps.find(
+        (s) => typeof s['run'] === 'string' && (s['run'] as string).includes('prepare.sh'),
+      );
+      assert.ok(prepareStep, `reusable ${name} should have a prepare.sh step`);
+      assert.equal(
+        prepareStep!['if'],
+        "runner.environment == 'self-hosted'",
+        `prepare.sh step in reusable ${name} must have if: runner.environment == 'self-hosted'`,
+      );
+      assert.ok(
+        (prepareStep!['run'] as string).includes('$HOME/.cache/career-cards'),
+        `prepare.sh step in reusable ${name} must pass the cache root`,
+      );
+    }
+  });
+});

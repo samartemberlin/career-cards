@@ -11,6 +11,11 @@ name: Bot
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: "Override runs-on (JSON string, e.g. '[\"self-hosted\",\"linux\"]'); leave blank to use RUNNER variable or github-hosted"
+        required: false
+        type: string
+        default: ''
       action_id:
         description: "Trello action id (24 hex)"
         required: true
@@ -45,6 +50,7 @@ jobs:
   call-bot:
     uses: samartemberlin/career-cards/.github/workflows/bot.yml@0000000000000000000000000000000000000000
     with:
+      runner: ${{ inputs.runner || vars.RUNNER || '"ubuntu-latest"' }}
       ref: "0000000000000000000000000000000000000000"
       action_id: ${{ inputs.action_id }}
       card_id: ${{ inputs.card_id }}

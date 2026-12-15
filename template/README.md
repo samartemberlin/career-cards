@@ -34,12 +34,13 @@ In your repo's **Settings → Secrets and variables → Actions**, add:
 
 In **Settings → Secrets and variables → Actions → Variables**, add:
 
-| Variable | Description |
-|----------|-------------|
-| `JOBS_BOARD_ID` | Trello jobs board id |
-| `PROFILES_BOARD_ID` | Trello profiles board id |
-| `SYSTEM_BOARD_ID` | Trello system board id |
-| `BOT_USERNAME` | Trello bot account username |
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `JOBS_BOARD_ID` | Yes | Trello jobs board id |
+| `PROFILES_BOARD_ID` | Yes | Trello profiles board id |
+| `SYSTEM_BOARD_ID` | Yes | Trello system board id |
+| `BOT_USERNAME` | Yes | Trello bot account username |
+| `RUNNER` | No | `runs-on` target as a JSON string, e.g. `["self-hosted","linux","career-cards"]`. When set, all workflows run on that runner. Leave unset to use GitHub-hosted runners (`ubuntu-latest`). |
 
 ## 4. Install the GitHub App and register the relay
 
