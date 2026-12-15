@@ -25,6 +25,7 @@ import { activeProfileNames, compileUser } from './profiles.ts';
 import type { ScanOutput } from './scan.ts';
 import { buildScanPlan, loadDefaults } from './sources-plan.ts';
 import type { Defaults, ScanPlan } from './sources-plan.ts';
+import { linkedinReportLine } from '../pipeline/sources/linkedin.ts';
 import { emptyStats } from './stats.ts';
 import type { RunState, RunStats, RunTrigger } from './stats.ts';
 import type { RunLock } from './lock.ts';
@@ -184,6 +185,8 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
   });
 
   async function finish(state: RunState, extra: Partial<StatusView> = {}): Promise<RunOutcome> {
+    const liLine = linkedinReportLine();
+    if (liLine) log(liLine);
     log(`run ${column}: ${state}${extra.reason ? ` (${extra.reason})` : ''}`);
     if (opts.dryRun) return outcome(view(state, extra));
     try {
