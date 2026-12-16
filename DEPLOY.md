@@ -38,7 +38,12 @@ node --env-file=<secrets-file> tools/onboard.ts \
 relay webhook; it prints the four values to add as repo **variables**:
 `JOBS_BOARD_ID`, `PROFILES_BOARD_ID`, `SYSTEM_BOARD_ID`, `BOT_USERNAME`.
 
-## 4. Start
+## 4. Self-hosted runner (optional)
+
+To skip GitHub-hosted minutes, follow [ops/runner/README.md](ops/runner/README.md) to set up a
+runner on your own machine (or a free GCP VM), then set the `RUNNER` variable as described there.
+
+## 5. Start
 
 Comment `/bot help` on any card on your boards.
 
