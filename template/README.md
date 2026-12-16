@@ -40,7 +40,7 @@ In **Settings → Secrets and variables → Actions → Variables**, add:
 | `PROFILES_BOARD_ID` | Yes | Trello profiles board id |
 | `SYSTEM_BOARD_ID` | Yes | Trello system board id |
 | `BOT_USERNAME` | Yes | Trello bot account username |
-| `RUNNER` | No | `runs-on` target as a JSON string, e.g. `["self-hosted","career-cards"]`. When set, all workflows run on that runner. Leave unset to use GitHub-hosted runners (`ubuntu-latest`). |
+| `RUNNER` | No | `runs-on` target as a JSON string, e.g. `["self-hosted","career-cards"]`. When set, all workflows run on that runner. Leave unset to use GitHub-hosted runners (`ubuntu-latest`). See [ops/runner/README.md](https://github.com/samartemberlin/career-cards/blob/main/ops/runner/README.md) for setup. |
 
 ## 4. Install the GitHub App and register the relay
 
