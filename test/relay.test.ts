@@ -221,10 +221,11 @@ test('/bot run dispatches bot.yml with the ids and a slug label', async () => {
       'GET /repos/user-a/career-cards-a/installation',
       'POST /app/installations/777/access_tokens',
       'GET /repos/user-a/career-cards-a',
+      'GET /repos/user-a/career-cards-a/actions/runners',
       'POST /repos/user-a/career-cards-a/actions/workflows/bot.yml/dispatches',
     ],
   );
-  const d = h.calls[3]!;
+  const d = h.calls[4]!;
   assert.equal(d.headers.get('authorization'), 'Bearer ghs_test');
   assert.deepEqual(JSON.parse(d.body), {
     ref: 'trunk',
@@ -410,4 +411,110 @@ test('one JWT serves cold repos within 8 minutes; a new one after', async () => 
   const jwt = (repo: string) => h.calls.find((c) => c.url === `/repos/user-a/${repo}/installation`)!.headers.get('authorization');
   assert.equal(jwt('career-cards-a'), jwt('career-cards-b'));
   assert.notEqual(jwt('career-cards-b'), jwt('career-cards-c'));
+});
+
+test('runners all offline: dispatch carries runner "ubuntu-latest"', async () => {
+  const h = harness({
+    routes: {
+      'GET /repos/user-a/career-cards-a/actions/runners': () =>
+        Response.json({ total_count: 1, runners: [{ id: 1, name: 'r1', status: 'offline', busy: false }] }),
+    },
+  });
+  await h.send(hook(comment('/bot run')));
+  assert.deepEqual(h.logs, ['dispatch 204 hosted']);
+  const d = h.calls.find((c) => c.url.endsWith('/dispatches'));
+  assert.equal(JSON.parse(d!.body).inputs.runner, '"ubuntu-latest"');
+});
+
+test('the only runner online but busy: dispatch carries runner "ubuntu-latest"', async () => {
+  const h = harness({
+    routes: {
+      'GET /repos/user-a/career-cards-a/actions/runners': () =>
+        Response.json({ total_count: 1, runners: [{ id: 1, name: 'r1', status: 'online', busy: true }] }),
+    },
+  });
+  await h.send(hook(comment('/bot run')));
+  assert.deepEqual(h.logs, ['dispatch 204 hosted']);
+  const d = h.calls.find((c) => c.url.endsWith('/dispatches'));
+  assert.equal(JSON.parse(d!.body).inputs.runner, '"ubuntu-latest"');
+});
+
+test('a runner online and idle: inputs unchanged', async () => {
+  const h = harness({
+    routes: {
+      'GET /repos/user-a/career-cards-a/actions/runners': () =>
+        Response.json({ total_count: 1, runners: [{ id: 1, name: 'r1', status: 'online', busy: false }] }),
+    },
+  });
+  await h.send(hook(comment('/bot run')));
+  assert.deepEqual(h.logs, ['dispatch 204']);
+  const d = h.calls.find((c) => c.url.endsWith('/dispatches'));
+  assert.equal('runner' in JSON.parse(d!.body).inputs, false);
+});
+
+test('no self-hosted runners: inputs unchanged', async () => {
+  const h = harness({
+    routes: {
+      'GET /repos/user-a/career-cards-a/actions/runners': () =>
+        Response.json({ total_count: 0, runners: [] }),
+    },
+  });
+  await h.send(hook(comment('/bot run')));
+  assert.deepEqual(h.logs, ['dispatch 204']);
+  const d = h.calls.find((c) => c.url.endsWith('/dispatches'));
+  assert.equal('runner' in JSON.parse(d!.body).inputs, false);
+});
+
+test('installation without administration: token retried without it, dispatch as before', async () => {
+  let tokenCalls = 0;
+  const h = harness({
+    routes: {
+      'POST /app/installations/777/access_tokens': () => {
+        tokenCalls++;
+        if (tokenCalls === 1) return new Response('{}', { status: 422 });
+        return Response.json({ token: 'ghs_test', expires_at: new Date(NOW + 3600_000).toISOString() }, { status: 201 });
+      },
+    },
+  });
+  await h.send(hook(comment('/bot run')));
+  assert.deepEqual(h.logs, ['dispatch 204']);
+  assert.equal(tokenCalls, 2);
+  const tokenBodies = h.calls.filter((c) => c.url.endsWith('/access_tokens')).map((c) => JSON.parse(c.body));
+  assert.ok('administration' in tokenBodies[0]!.permissions, 'first request includes administration');
+  assert.ok(!('administration' in tokenBodies[1]!.permissions), 'retry omits administration');
+});
+
+test('runners list 403 or 500: dispatch as before', async () => {
+  for (const status of [403, 500]) {
+    const h = harness({
+      routes: {
+        'GET /repos/user-a/career-cards-a/actions/runners': () => new Response('{}', { status }),
+      },
+    });
+    await h.send(hook(comment('/bot run')));
+    assert.deepEqual(h.logs, ['dispatch 204'], `status ${status}`);
+    const d = h.calls.find((c) => c.url.endsWith('/dispatches'));
+    assert.equal('runner' in JSON.parse(d!.body).inputs, false, `status ${status}`);
+  }
+});
+
+test('422 on a dispatch with runner: retried once without runner', async () => {
+  let dispatchCalls = 0;
+  const h = harness({
+    routes: {
+      'GET /repos/user-a/career-cards-a/actions/runners': () =>
+        Response.json({ total_count: 1, runners: [{ id: 1, status: 'offline', busy: false }] }),
+      'POST /repos/user-a/career-cards-a/actions/workflows/bot.yml/dispatches': () => {
+        dispatchCalls++;
+        if (dispatchCalls === 1) return new Response('{}', { status: 422 });
+        return new Response(null, { status: 204 });
+      },
+    },
+  });
+  await h.send(hook(comment('/bot run')));
+  assert.deepEqual(h.logs, ['dispatch 204']);
+  assert.equal(dispatchCalls, 2);
+  const dispatches = h.calls.filter((c) => c.url.endsWith('/dispatches'));
+  assert.equal('runner' in JSON.parse(dispatches[0]!.body).inputs, true, 'first dispatch had runner');
+  assert.equal('runner' in JSON.parse(dispatches[1]!.body).inputs, false, 'retry omits runner');
 });

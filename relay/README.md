@@ -30,7 +30,7 @@ so never use it. This holds only with nothing (CDN, proxy) in front of Northflan
 ## GitHub App (once)
 
 1. Settings → Developer settings → GitHub Apps → New: any name, homepage URL, **Webhook: off**.
-2. Permissions: **Repository → Actions: Read and write** only (Metadata: read is implied).
+2. Permissions: **Repository → Actions: Read and write** and **Administration: Read** (Metadata: read is implied).
 3. "Where can this app be installed": **Any account** (each user installs it on their own private repo).
 4. Note the App ID; generate a private key (downloads PKCS#1 PEM). WebCrypto needs PKCS#8:
    ```sh
@@ -40,7 +40,7 @@ so never use it. This holds only with nothing (CDN, proxy) in front of Northflan
 
 ## Each user
 
-1. The App's public page → Install → **Only select repositories** → their `career-cards-<user>` repo.
+1. The App's public page → Install → **Only select repositories** → their `career-cards-<user>` repo. If installing after the Administration permission was added, accept it on the installation settings page.
 2. Add their owner to `ALLOWED_OWNERS`.
 3. Their callback URL: `RELAY_PATH_SECRET=… node relay/src/hook-url.ts https://<relay> <owner>/<repo>`.
 

@@ -1,8 +1,10 @@
 // LinkedIn via the public *guest* endpoints (no login, no account involved), ported from the
 // legacy pipeline. Automated access is against LinkedIn's terms of service; the volume is therefore
 // deliberately small: a couple of pages per query, a pause between requests, descriptions only for
-// jobs that survived free filters and a per-run cap. On any block signal (429/999) we stop at
-// once instead of retrying.
+// jobs that survived free filters and a per-run cap. On a block (429/999) a few quick retries
+// (seconds apart) are tried first, then growing waits; if those are all exhausted the source stops.
+import { appendFileSync } from 'node:fs';
+import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import { htmlToText, decodeEntities } from '../html.ts';
 import type { FetchLike } from '../jd.ts';
 import type { ScanRow, SourceError, SourceResult } from './types.ts';
@@ -12,8 +14,112 @@ const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Geck
 const SEARCH = 'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search';
 const POSTING = 'https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/';
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const DEFAULT_WAITS_MIN = [1, 3, 7, 15]; // between retries of a blocked request; a pipeline may run for an hour
+const DEFAULT_QUICK_RETRIES = 4; // LinkedIn's blocks are momentary; a few quick retries (seconds) exhaust them before the long-wait schedule
 
 export class LinkedInBlocked extends Error {}
+/** Proxy is configured but unreachable; a subclass of LinkedInBlocked so the existing stop path handles it. */
+export class LinkedInProxyDown extends LinkedInBlocked {}
+
+// One ProxyAgent per proxy URL; creating a new one per call would open a new connection pool each time.
+const proxyAgentCache = new Map<string, ProxyAgent>();
+
+// Walks the error cause chain; returns the matching error's message if proxy-down is detected.
+// Returns the cause's own message rather than the proxy URL — the URL may carry credentials.
+function proxyDownMessage(e: unknown): string | null {
+  for (let cur: unknown = e; cur != null; cur = (cur as { cause?: unknown }).cause) {
+    if (typeof cur !== 'object') break;
+    const code = (cur as { code?: string }).code ?? '';
+    const msg = (cur as { message?: string }).message ?? '';
+    if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'ECONNRESET') return msg;
+    if (code === 'UND_ERR_PRX_CONN') return msg;
+    if (code === 'UND_ERR_ABORTED' && msg.startsWith('Proxy response')) return msg;
+  }
+  return null;
+}
+
+/** Returns global `fetch` when no proxy is set; returns an undici fetch routed through `ProxyAgent(proxy)` when it is. */
+export function linkedinFetch(env?: { LINKEDIN_PROXY?: string }): FetchLike {
+  const proxy = env?.LINKEDIN_PROXY;
+  if (!proxy) return fetch as FetchLike;
+  const cached = proxyAgentCache.get(proxy);
+  const agent = cached ?? new ProxyAgent(proxy);
+  if (!cached) proxyAgentCache.set(proxy, agent);
+  // The global and undici RequestInit types diverge in their BodyInit definitions; our callers
+  // never send a body on LinkedIn requests, so the double-cast is safe.
+  return async (url, init) => {
+    try {
+      return await undiciFetch(url, { ...init, dispatcher: agent } as unknown as Parameters<typeof undiciFetch>[1]) as unknown as ReturnType<FetchLike>;
+    } catch (e) {
+      const msg = proxyDownMessage(e);
+      if (msg !== null) throw new LinkedInProxyDown(`proxy down: ${msg}`);
+      throw e;
+    }
+  };
+}
+
+// ---- per-run stats ----------------------------------------------------------
+
+export type LinkedInRunStats = {
+  requests: number;
+  blocks: number;
+  /** URL-level requests (not HTTP calls) that encountered at least one block. */
+  blockedRequests: number;
+  /** Count of URL sequences cleared by a quick retry, keyed by which attempt number cleared it. */
+  clearsByAttempt: Record<number, number>;
+  longWaits: number;
+  quickSleepMs: number;
+  longSleepMs: number;
+  /** URL sequences that threw LinkedInBlocked (never recovered). */
+  failed: number;
+  searchStopped: string;
+  descriptionsStopped: string;
+};
+
+const liStats: LinkedInRunStats = {
+  requests: 0, blocks: 0, blockedRequests: 0, clearsByAttempt: {}, longWaits: 0,
+  quickSleepMs: 0, longSleepMs: 0, failed: 0, searchStopped: '', descriptionsStopped: '',
+};
+
+// quick_retries from the last fetchLinkedinSearch call; fetchLinkedinJd uses it as default so the
+// same config value governs both search and description fetching without threading it through jd.ts.
+let jdQuickRetries = DEFAULT_QUICK_RETRIES;
+
+export function linkedinStats(): LinkedInRunStats {
+  return { ...liStats, clearsByAttempt: { ...liStats.clearsByAttempt } };
+}
+
+export function resetLinkedinStats(): void {
+  Object.assign(liStats, { requests: 0, blocks: 0, blockedRequests: 0, clearsByAttempt: {}, longWaits: 0, quickSleepMs: 0, longSleepMs: 0, failed: 0, searchStopped: '', descriptionsStopped: '' });
+  jdQuickRetries = DEFAULT_QUICK_RETRIES;
+}
+
+/** One-line summary of this run's LinkedIn HTTP activity; empty string when LinkedIn was not used. */
+export function linkedinReportLine(): string {
+  if (liStats.requests === 0) return '';
+  const clearedTotal = Object.values(liStats.clearsByAttempt).reduce((a, b) => a + b, 0);
+  const clearedStr = clearedTotal > 0
+    ? ` (${clearedTotal} cleared by quick retry: ${
+        Object.entries(liStats.clearsByAttempt).sort(([a], [b]) => Number(a) - Number(b)).map(([n, c]) => `${c}@${n}`).join(', ')
+      })`
+    : '';
+  const blocksStr = liStats.blocks > 0
+    ? `${liStats.blocks} blocked answers on ${liStats.blockedRequests} requests${clearedStr}`
+    : '0 blocked answers';
+  const longStr = liStats.longWaits > 0 ? `, ${liStats.longWaits} long waits (${(liStats.longSleepMs / 60000).toFixed(1)} min)` : '';
+  const searchStr = liStats.searchStopped ? `stopped: ${liStats.searchStopped}` : 'ok';
+  const descStr = liStats.descriptionsStopped ? `stopped: ${liStats.descriptionsStopped}` : 'ok';
+  return `linkedin: ${liStats.requests} requests, ${blocksStr}${longStr}, quick-retry sleep ${(liStats.quickSleepMs / 60000).toFixed(1)} min, ${liStats.failed} failed, search: ${searchStr}, descriptions: ${descStr}`;
+}
+
+/** Append a short markdown section to a GitHub Step Summary file (best-effort; errors are silently ignored). */
+export function appendLinkedinStepSummary(summaryFile: string): void {
+  const line = linkedinReportLine();
+  if (!line) return;
+  try {
+    appendFileSync(summaryFile, `\n## LinkedIn\n\n\`${line}\`\n`);
+  } catch { /* best effort */ }
+}
 
 const field = (re: RegExp, card: string): string => {
   const m = re.exec(card);
@@ -56,7 +162,6 @@ export function parseJobPosting(html: string): string {
   return htmlToText(html.slice(start.index + start[0].length, end));
 }
 
-const DEFAULT_WAITS_MIN = [1, 3, 7, 15]; // between retries of a blocked request; a pipeline may run for an hour
 
 type PatientOpts = {
   fetchImpl: FetchLike;
@@ -64,27 +169,67 @@ type PatientOpts = {
   waitsMin?: number[];
   deadline?: number;
   random?: () => number;
+  quickRetries?: number;
   log?: (msg: string) => void;
 };
 
 /**
  * GET with patience: a block (429/999) or a flaky answer (5xx, network) is retried after growing waits.
- * Throws LinkedInBlocked once the waits are used up or the overall deadline would be passed.
+ * On a block, up to `quickRetries` fast retries (5-10 s each) are tried first; only then does the
+ * growing-wait schedule (`waitsMin`) start. Throws LinkedInBlocked once all waits are used up or the
+ * overall deadline would be passed.
  */
 async function getPatient(url: string, opts: PatientOpts): Promise<string> {
-  const { fetchImpl, sleep, waitsMin = DEFAULT_WAITS_MIN, deadline = Infinity, random = Math.random, log = (): void => {} } = opts;
-  for (let attempt = 0; ; attempt++) {
-    try { return await get(url, fetchImpl); }
+  const { fetchImpl, sleep, waitsMin = DEFAULT_WAITS_MIN, deadline = Infinity, random = Math.random, quickRetries = DEFAULT_QUICK_RETRIES, log = (): void => {} } = opts;
+  let quickLeft = quickRetries;
+  let longAttempt = 0;
+  let pendingQuickRetry = 0; // which quick retry attempt we just slept on (0 = none)
+  let hadBlock = false; // whether this URL-level request has seen a block
+  for (;;) {
+    liStats.requests++;
+    try {
+      const result = await get(url, fetchImpl);
+      if (pendingQuickRetry > 0) {
+        liStats.clearsByAttempt[pendingQuickRetry] = (liStats.clearsByAttempt[pendingQuickRetry] ?? 0) + 1;
+      }
+      return result;
+    }
     catch (e) {
+      pendingQuickRetry = 0;
+      if (e instanceof LinkedInProxyDown) {
+        liStats.blocks++;
+        if (!hadBlock) { liStats.blockedRequests++; hadBlock = true; }
+        liStats.failed++;
+        throw e;
+      }
       const blocked = e instanceof LinkedInBlocked;
       const transient = blocked || /^HTTP 5\d\d$|fetch failed|timeout|aborted/i.test((e as Error).message);
       if (!transient) throw e;
-      const waitMs = blocked ? (waitsMin[attempt] ?? null) : (attempt < 1 ? 0.1 : null);
-      if (waitMs === null || waitMs === undefined) throw blocked ? e : new Error((e as Error).message);
-      const ms = waitMs * 60000 * (0.85 + random() * 0.3);
-      if (Date.now() + ms > deadline) throw new LinkedInBlocked(`${(e as Error).message}; no time left to wait ${Math.round(ms / 60000)} min`);
-      log(`linkedin: ${(e as Error).message}; waiting ${(ms / 60000).toFixed(1)} min before retry ${attempt + 1}`);
-      await sleep(ms);
+      if (blocked) {
+        liStats.blocks++;
+        if (!hadBlock) { liStats.blockedRequests++; hadBlock = true; }
+      }
+      let ms: number;
+      if (blocked && quickLeft > 0) {
+        const n = quickRetries - quickLeft + 1;
+        quickLeft--;
+        ms = (5 + random() * 5) * 1000;
+        if (Date.now() + ms > deadline) { liStats.failed++; throw new LinkedInBlocked(`${(e as Error).message}; no time left`); }
+        log(`linkedin: ${(e as Error).message}; quick retry ${n}/${quickRetries} in ${Math.round(ms / 1000)}s`);
+        await sleep(ms);
+        liStats.quickSleepMs += ms;
+        pendingQuickRetry = n;
+      } else {
+        const waitMs = blocked ? (waitsMin[longAttempt] ?? null) : (longAttempt < 1 ? 0.1 : null);
+        if (waitMs === null) { if (blocked) liStats.failed++; throw blocked ? e : new Error((e as Error).message); }
+        ms = waitMs * 60000 * (0.85 + random() * 0.3);
+        if (Date.now() + ms > deadline) { if (blocked) liStats.failed++; throw new LinkedInBlocked(`${(e as Error).message}; no time left to wait ${Math.round(ms / 60000)} min`); }
+        log(`linkedin: ${(e as Error).message}; waiting ${(ms / 60000).toFixed(1)} min before retry ${longAttempt + 1}`);
+        liStats.longWaits++;
+        longAttempt++;
+        await sleep(ms);
+        liStats.longSleepMs += ms;
+      }
     }
   }
 }
@@ -104,6 +249,7 @@ export type LinkedInConfig = {
   max_total_minutes?: number;
   queries?: string[];
   block_waits_minutes?: number[];
+  quick_retries?: number;
   searches?: Array<{ location: string; remote?: boolean; queries?: string[] }>;
 };
 
@@ -115,7 +261,7 @@ export async function fetchLinkedinSearch(
   cfg: LinkedInConfig,
   opts: { fetchImpl?: FetchLike; sleep?: (ms: number) => Promise<void>; log?: (msg: string) => void; random?: () => number } = {},
 ): Promise<SourceResult> {
-  const { fetchImpl = fetch as FetchLike, sleep = sleepMs, log = console.error, random = Math.random } = opts;
+  const { fetchImpl = linkedinFetch(process.env), sleep = sleepMs, log = console.error, random = Math.random } = opts;
   const errors: SourceError[] = [];
   const rows: ScanRow[] = [];
   const seen = new Set<string>();
@@ -124,7 +270,8 @@ export async function fetchLinkedinSearch(
   const pages = cfg.max_pages_per_query ?? 2;
   const delay = (cfg.delay_seconds ?? 2) * 1000;
   const deadline = Date.now() + (cfg.max_total_minutes ?? 40) * 60000;
-  const patient: PatientOpts = { fetchImpl, sleep, waitsMin: cfg.block_waits_minutes ?? DEFAULT_WAITS_MIN, deadline, random, log };
+  jdQuickRetries = cfg.quick_retries ?? DEFAULT_QUICK_RETRIES; // propagate to fetchLinkedinJd (same host, same config)
+  const patient: PatientOpts = { fetchImpl, sleep, waitsMin: cfg.block_waits_minutes ?? DEFAULT_WAITS_MIN, deadline, random, quickRetries: jdQuickRetries, log };
   try {
     for (const s of searches) {
       for (const q of s.queries ?? cfg.queries ?? []) {
@@ -149,6 +296,8 @@ export async function fetchLinkedinSearch(
     log(`linkedin: ${e.message}; stopped after ${rows.length} jobs`);
     errors.push({ company: 'LinkedIn', error: `${e.message}; stopped after ${rows.length} jobs` });
     jdState.disabled = `search was blocked: ${e.message}`; // descriptions come from the same host, so they would be blocked too
+    liStats.searchStopped = e.message;
+    liStats.descriptionsStopped = 'skipped: search blocked';
   }
   return Object.assign(rows, { errors });
 }
@@ -172,6 +321,7 @@ type FetchLinkedinJdOpts = {
   /** Epoch ms after which a block is not waited out. */
   deadline?: number;
   random?: () => number;
+  quickRetries?: number;
   log?: (msg: string) => void;
 };
 
@@ -183,13 +333,14 @@ type FetchLinkedinJdOpts = {
  */
 export async function fetchLinkedinJd(id: string, opts: FetchLinkedinJdOpts = {}): Promise<string | null> {
   const {
-    fetchImpl = fetch as FetchLike,
+    fetchImpl = linkedinFetch(process.env),
     sleep = sleepMs,
     cap = 40,
     gapMs = 2000,
     maxWaitMin = 20,
     deadline = Infinity,
     random = Math.random,
+    quickRetries = jdQuickRetries,
     log = console.error,
   } = opts;
   if (jdState.disabled || jdState.calls >= cap) return null; // the job stays unfetched and is retried on a later run
@@ -199,13 +350,13 @@ export async function fetchLinkedinJd(id: string, opts: FetchLinkedinJdOpts = {}
   const budgetLeft = maxWaitMin * 60000 - jdState.waitedMs;
   const trackedSleep = async (ms: number): Promise<void> => { jdState.waitedMs += ms; await sleep(ms); };
   try {
-    const html = await getPatient(POSTING + id, { fetchImpl, sleep: trackedSleep, deadline: Math.min(deadline, Date.now() + Math.max(0, budgetLeft)), random, log });
+    const html = await getPatient(POSTING + id, { fetchImpl, sleep: trackedSleep, deadline: Math.min(deadline, Date.now() + Math.max(0, budgetLeft)), random, quickRetries, log });
     jdState.last = Date.now();
     const text = parseJobPosting(html);
     return text.length >= 200 ? text : null;
   } catch (e) {
     jdState.last = Date.now();
-    if (e instanceof LinkedInBlocked) { jdState.disabled = e.message; log(`linkedin: descriptions switched off for this run (${e.message})`); }
+    if (e instanceof LinkedInBlocked) { jdState.disabled = e.message; liStats.descriptionsStopped = e.message; log(`linkedin: descriptions switched off for this run (${e.message})`); }
     return null;
   }
 }

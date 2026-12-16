@@ -7,14 +7,17 @@ rss:
 
 # LinkedIn, public guest endpoints only (no login). Against LinkedIn's terms of service, so the volume is
 # kept small on purpose: 2 pages per query, ~4 s (jittered) between requests, descriptions only for jobs that
-# passed someone's free filters, at most LINKEDIN_JD_CAP per run (default 40; the workflow sets 60 with a 45 min wait budget). A 429/999 answer stops the
-# whole source for that run. Cards are cheap; the per-person filters decide what is worth a fetch.
+# passed someone's free filters, at most LINKEDIN_JD_CAP per run (default 40; the workflow sets 60 with a 45 min wait budget).
+# A 429/999 triggers quick retries (seconds apart), then growing waits; persistent blocks stop the source.
+# Cards are cheap; the per-person filters decide what is worth a fetch.
 # Note: LinkedIn's remote filter is leaky outside Germany ("Worldwide"/"European Union" return local
 # jobs in other countries), so remote search is limited to Germany.
 linkedin:
+  # Set LINKEDIN_PROXY=http://host:port to route all LinkedIn requests through an HTTP proxy (e.g. a VPN container).
   enabled: true
   recency_days: 3            # survives one missed night; dedup against data/seen does the rest
   max_pages_per_query: 2
+  quick_retries: 4                      # 429s are momentary; 4 quick retries (5-10 s each) before the growing-wait schedule
   block_waits_minutes: [1, 3, 7, 15]   # a 429/999 is waited out and retried, not given up on (GitHub IPs may be throttled)
   max_total_minutes: 40      # whole LinkedIn search; whatever was collected until then is kept
   delay_seconds: 4           # 2 s got a 429 after ~30 requests (2026-10-11); a run makes ~50-60

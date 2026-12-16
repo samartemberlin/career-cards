@@ -27,7 +27,7 @@ async function importKey(pem: string): Promise<CryptoKey> {
   return crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
 }
 
-type Repo = { token: string; refreshAt: number; branch?: string };
+type Repo = { token: string; refreshAt: number; branch?: string; hasAdmin: boolean };
 
 export function githubApp(deps: { fetch: Fetch; now: () => number }) {
   let key: { pem: string; key: Promise<CryptoKey> } | undefined;
@@ -35,6 +35,8 @@ export function githubApp(deps: { fetch: Fetch; now: () => number }) {
   const repos = new Map<string, Repo>();
   // Anyone can point a Trello webhook at any path, so remember repos without the App for a while (bounded).
   const notInstalled = new Map<string, number>();
+  // Remember repos where the installation hasn't accepted the administration permission yet (bounded).
+  const noAdmin = new Map<string, number>();
 
   async function call(stage: string, path: string, auth: string, init: RequestInit = {}): Promise<Response> {
     let res: Response;
@@ -110,29 +112,50 @@ export function githubApp(deps: { fetch: Fetch; now: () => number }) {
     }
     const inst = (await instRes.json().catch(() => ({}))) as { id?: unknown };
     if (typeof inst.id !== 'number') throw new Fail('install', 'bad');
-    const t = (await (
-      await call('token', `/app/installations/${inst.id}/access_tokens`, j, {
+
+    // Request token with administration:read so dispatch() can list runners.
+    // If the installation hasn't accepted that permission, 422 is returned; retry with the minimal set.
+    const wantAdmin = (noAdmin.get(id) ?? 0) <= deps.now();
+    const perms = wantAdmin
+      ? { actions: 'write', metadata: 'read', administration: 'read' }
+      : { actions: 'write', metadata: 'read' };
+    let tokenRes: Response;
+    let hasAdmin = wantAdmin;
+    try {
+      tokenRes = await call('token', `/app/installations/${inst.id}/access_tokens`, j, {
         method: 'POST',
-        body: JSON.stringify({ repositories: [repo], permissions: { actions: 'write', metadata: 'read' } }),
-      })
-    )
-      .json()
-      .catch(() => ({}))) as { token?: unknown; expires_at?: unknown };
+        body: JSON.stringify({ repositories: [repo], permissions: perms }),
+      });
+    } catch (e) {
+      if (wantAdmin && e instanceof Fail && e.code === 422) {
+        if (noAdmin.size >= 1000) noAdmin.clear();
+        noAdmin.set(id, deps.now() + 10 * 60_000);
+        hasAdmin = false;
+        tokenRes = await call('token', `/app/installations/${inst.id}/access_tokens`, j, {
+          method: 'POST',
+          body: JSON.stringify({ repositories: [repo], permissions: { actions: 'write', metadata: 'read' } }),
+        });
+      } else {
+        throw e;
+      }
+    }
+
+    const t = (await tokenRes.json().catch(() => ({}))) as { token?: unknown; expires_at?: unknown };
     const exp = typeof t.expires_at === 'string' ? Date.parse(t.expires_at) : NaN;
     if (typeof t.token !== 'string' || !Number.isFinite(exp)) throw new Fail('token', 'bad');
-    const entry = { token: t.token, refreshAt: exp - 5 * 60_000 };
+    const entry: Repo = { token: t.token, refreshAt: exp - 5 * 60_000, hasAdmin };
     if (repos.size >= 1000) repos.clear();
     repos.set(id, entry);
     return entry;
   }
 
-  /** Dispatches `bot.yml` on the repo's default branch; returns the HTTP status. */
+  /** Dispatches `bot.yml` on the repo's default branch; returns a log word (`204` or `204 hosted`). */
   async function dispatch(
     env: { appId: string; pem: string },
     owner: string,
     repo: string,
     inputs: Record<string, string>,
-  ): Promise<number> {
+  ): Promise<string> {
     const entry = await repoToken(env.appId, env.pem, owner, repo);
     const id = `${owner}/${repo}`.toLowerCase();
     try {
@@ -143,12 +166,47 @@ export function githubApp(deps: { fetch: Fetch; now: () => number }) {
         if (typeof r.default_branch !== 'string' || !r.default_branch) throw new Fail('repo', 'bad');
         entry.branch = r.default_branch;
       }
-      const res = await call('dispatch', `/repos/${owner}/${repo}/actions/workflows/bot.yml/dispatches`, entry.token, {
-        method: 'POST',
-        body: JSON.stringify({ ref: entry.branch, inputs }),
-      });
+
+      // If admin access is available, check whether any self-hosted runner is idle.
+      // A failure here never blocks the dispatch.
+      let useHosted = false;
+      if (entry.hasAdmin) {
+        try {
+          const rRes = await call('runners', `/repos/${owner}/${repo}/actions/runners?per_page=100`, entry.token);
+          const rData = (await rRes.json().catch(() => ({}))) as { total_count?: unknown; runners?: unknown[] };
+          if (typeof rData.total_count === 'number' && rData.total_count > 0) {
+            const runners = Array.isArray(rData.runners) ? (rData.runners as Array<{ status?: string; busy?: unknown }>) : [];
+            const hasIdle = runners.some((r) => r.status === 'online' && r.busy === false);
+            if (!hasIdle) useHosted = true;
+          }
+        } catch {
+          // runner list unavailable; proceed with the repo's configured runner
+        }
+      }
+
+      const dispatchInputs = useHosted ? { ...inputs, runner: '"ubuntu-latest"' } : inputs;
+
+      let res: Response;
+      try {
+        res = await call('dispatch', `/repos/${owner}/${repo}/actions/workflows/bot.yml/dispatches`, entry.token, {
+          method: 'POST',
+          body: JSON.stringify({ ref: entry.branch, inputs: dispatchInputs }),
+        });
+      } catch (e) {
+        // If the template doesn't declare the runner input, 422 is returned; retry without it.
+        if (useHosted && e instanceof Fail && e.code === 422) {
+          const res2 = await call('dispatch', `/repos/${owner}/${repo}/actions/workflows/bot.yml/dispatches`, entry.token, {
+            method: 'POST',
+            body: JSON.stringify({ ref: entry.branch, inputs }),
+          });
+          await res2.body?.cancel().catch(() => {});
+          return `${res2.status}`;
+        }
+        throw e;
+      }
+
       await res.body?.cancel().catch(() => {});
-      return res.status;
+      return useHosted ? `${res.status} hosted` : `${res.status}`;
     } catch (e) {
       repos.delete(id); // a revoked install, a renamed branch: start fresh next time
       throw e;

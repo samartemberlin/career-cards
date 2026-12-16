@@ -11,6 +11,11 @@ name: Run
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: "Override runs-on (JSON string, e.g. '[\"self-hosted\",\"career-cards\"]'); leave blank to use RUNNER variable or github-hosted"
+        required: false
+        type: string
+        default: ''
       trigger:
         description: "Trigger type (manual or scheduled)"
         required: false
@@ -44,6 +49,7 @@ jobs:
   call-run:
     uses: samartemberlin/career-cards/.github/workflows/run.yml@0000000000000000000000000000000000000000
     with:
+      runner: ${{ inputs.runner || vars.RUNNER || '"ubuntu-latest"' }}
       ref: "0000000000000000000000000000000000000000"
       trigger: ${{ inputs.trigger || 'scheduled' }}
       retried: ${{ inputs.retried || false }}

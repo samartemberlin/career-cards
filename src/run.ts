@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTrelloClient } from './trello/client.ts';
 import type { TrelloApi } from './trello/api.ts';
+import { appendLinkedinStepSummary } from './pipeline/sources/linkedin.ts';
 import { fileLock } from './run/lock.ts';
 import type { RunLock } from './run/lock.ts';
 import { runOnce } from './run/run-once.ts';
@@ -193,6 +194,7 @@ export async function main(
   const result = await runOnce(deps, opts);
   out(result.report);
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'reported=true\n');
+  if (env.GITHUB_STEP_SUMMARY) appendLinkedinStepSummary(env.GITHUB_STEP_SUMMARY);
   return result.exitCode;
 }
 

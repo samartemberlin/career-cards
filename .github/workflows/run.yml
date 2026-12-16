@@ -3,6 +3,11 @@ name: Run (reusable)
 on:
   workflow_call:
     inputs:
+      runner:
+        description: "runs-on value as a JSON string; default is \"ubuntu-latest\""
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
       ref:
         description: "40-character commit SHA of samartemberlin/career-cards to run from"
         required: true
@@ -41,7 +46,7 @@ env:
 
 jobs:
   run:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 90
     permissions: { contents: read }
     outputs:
@@ -77,6 +82,7 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Cache career-ops
+        if: runner.environment == 'github-hosted'
         id: career-ops-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -88,7 +94,7 @@ jobs:
           key: career-ops-${{ steps.career-ops.outputs.sha }}
 
       - name: Fetch career-ops (cache miss)
-        if: steps.career-ops-cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.career-ops-cache.outputs.cache-hit != 'true'
         run: git -c protocol.version=2 submodule update --init --depth=1 career-ops
 
       - name: Set up Node 24
@@ -98,9 +104,11 @@ jobs:
 
       # Two runtime packages; Node strips types itself, so dev dependencies (typescript) are not needed.
       - name: Install dependencies
+        if: runner.environment == 'github-hosted'
         run: npm ci --omit=dev --no-audit --no-fund
 
       - name: Cache claude CLI
+        if: runner.environment == 'github-hosted'
         id: claude-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -108,16 +116,21 @@ jobs:
           key: claude-cli-${{ env.CLAUDE_CLI_VERSION }}
 
       - name: Install claude CLI
-        if: steps.claude-cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.claude-cache.outputs.cache-hit != 'true'
         run: |
           npm install -g --prefix ~/.local/claude-cli @anthropic-ai/claude-code@${{ env.CLAUDE_CLI_VERSION }}
           echo "installed @anthropic-ai/claude-code@${{ env.CLAUDE_CLI_VERSION }}"
 
       - name: Add claude CLI to PATH and print versions
+        if: runner.environment == 'github-hosted'
         run: |
           echo "$HOME/.local/claude-cli/bin" >> "$GITHUB_PATH"
           node --version
           ~/.local/claude-cli/bin/claude --version
+
+      - name: Set up on self-hosted (cache-keyed)
+        if: runner.environment == 'self-hosted'
+        run: ops/runner/prepare.sh "$HOME/.cache/career-cards"
 
       - name: Run pipeline
         id: run
@@ -140,7 +153,7 @@ jobs:
   retry:
     needs: run
     if: ${{ failure() && needs.run.outputs.reported != 'true' && !inputs.retried }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner) }}
     permissions: { actions: write }
     steps:
       - name: Re-run once
