@@ -102,7 +102,8 @@ Personal GitHub accounts have no account-level runners; register one runner per 
 instance lives in `/home/runner/actions-runner-<label>` and runs as a separate service.
 
 The free `e2-micro` has 1 GB RAM. Avoid scheduling two full job runs at the same time.
-`setup-runner.sh` adds 2 GB swap as a safety net.
+`setup-runner.sh` adds 2 GB swap as a safety net and installs a systemd drop-in so each runner
+restarts automatically if killed (e.g. by the OOM killer) — keep the swap so OOM is a last resort.
 
 ---
 

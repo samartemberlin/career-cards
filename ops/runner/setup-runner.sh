@@ -61,6 +61,14 @@ if [ ! -f "$DIR/.runner" ]; then
   ./svc.sh install runner >/dev/null
 fi
 
+# Idempotent: add a drop-in so systemd restarts the runner if it is killed (e.g. by OOM).
+# svc.sh writes the unit name into .service after install.
+UNIT=$(cat "$DIR/.service")
+DROPIN="/etc/systemd/system/$UNIT.d/restart.conf"
+mkdir -p "$(dirname "$DROPIN")"
+printf '[Service]\nRestart=always\nRestartSec=10\n' > "$DROPIN"
+systemctl daemon-reload
+
 cd "$DIR" && ./svc.sh start >/dev/null 2>&1 || true
 ./svc.sh status | grep -E "Active:" || true
 free -h | head -3
