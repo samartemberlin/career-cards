@@ -90,6 +90,7 @@ GitHub-hosted runners. Register the runner **before** setting `RUNNER`, or jobs 
 - Use **private repos only**. A fork PR on a public repo can run arbitrary code on the machine.
 - Workflows receive only the secrets they explicitly reference, masked in logs, plus a
   `GITHUB_TOKEN` scoped to the job that expires when the job ends.
+- Variables in the runner's `.env` reach every job on that runner and are **not** masked in logs; keep real secrets in GitHub Secrets, not in `.env`.
 - The machine holds only the runner's own credential. If the machine is compromised, remove the
   runner in **Settings → Actions → Runners** to revoke it.
 
@@ -121,7 +122,7 @@ sudo ./svc.sh stop && sudo ./svc.sh uninstall
 # Get a removal token on your own machine:
 gh api -X POST repos/<owner>/<repo>/actions/runners/remove-token -q .token
 
-./config.sh remove --token <removal-token>
+sudo -u runner ./config.sh remove --token <removal-token>
 ```
 
 ---

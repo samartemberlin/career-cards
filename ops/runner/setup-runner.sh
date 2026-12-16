@@ -38,7 +38,7 @@ if [ ! -f "$DIR/.runner" ]; then
   RELEASE=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest)
   VER=$(printf '%s' "$RELEASE" | jq -r .tag_name | sed 's/^v//')
   EXPECTED=$(printf '%s' "$RELEASE" | jq -r .body | \
-    grep -oE "<!-- BEGIN SHA linux-$A -->[0-9a-f]+" | grep -oE '[0-9a-f]+$')
+    grep -oE "<!-- BEGIN SHA linux-$A -->[0-9a-fA-F]+" | grep -oE '[0-9a-fA-F]+$' | tr '[:upper:]' '[:lower:]')
 
   sudo -u runner mkdir -p "$DIR"
   cd "$DIR"
@@ -48,13 +48,14 @@ if [ ! -f "$DIR/.runner" ]; then
   sudo -u runner tar xzf runner.tgz && rm -f runner.tgz
 
   ./bin/installdependencies.sh >/dev/null
+  # TOKEN is briefly visible in `ps`; it is single-use and expires in one hour.
   sudo -u runner ./config.sh --unattended \
     --url "https://github.com/$REPO" --token "$TOKEN" \
     --labels "self-hosted,linux,$LABEL" --name "$(hostname)-$LABEL"
 
   if [ -n "$RUNNER_ENV" ]; then
+    install -m 600 -o runner -g runner /dev/null "$DIR/.env"
     printf '%s\n' "$RUNNER_ENV" > "$DIR/.env"
-    chown runner:runner "$DIR/.env"
   fi
 
   ./svc.sh install runner >/dev/null
