@@ -13,6 +13,7 @@ rss:
 # Note: LinkedIn's remote filter is leaky outside Germany ("Worldwide"/"European Union" return local
 # jobs in other countries), so remote search is limited to Germany.
 linkedin:
+  # Set LINKEDIN_PROXY=http://host:port to route all LinkedIn requests through an HTTP proxy (e.g. a VPN container).
   enabled: true
   recency_days: 3            # survives one missed night; dedup against data/seen does the rest
   max_pages_per_query: 2

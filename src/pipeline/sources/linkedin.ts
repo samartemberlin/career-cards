@@ -4,6 +4,7 @@
 // jobs that survived free filters and a per-run cap. On a block (429/999) a few quick retries
 // (seconds apart) are tried first, then growing waits; if those are all exhausted the source stops.
 import { appendFileSync } from 'node:fs';
+import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import { htmlToText, decodeEntities } from '../html.ts';
 import type { FetchLike } from '../jd.ts';
 import type { ScanRow, SourceError, SourceResult } from './types.ts';
@@ -17,6 +18,45 @@ const DEFAULT_WAITS_MIN = [1, 3, 7, 15]; // between retries of a blocked request
 const DEFAULT_QUICK_RETRIES = 4; // LinkedIn's blocks are momentary; a few quick retries (seconds) exhaust them before the long-wait schedule
 
 export class LinkedInBlocked extends Error {}
+/** Proxy is configured but unreachable; a subclass of LinkedInBlocked so the existing stop path handles it. */
+export class LinkedInProxyDown extends LinkedInBlocked {}
+
+// One ProxyAgent per proxy URL; creating a new one per call would open a new connection pool each time.
+const proxyAgentCache = new Map<string, ProxyAgent>();
+
+// Walks the error cause chain; returns the matching error's message if proxy-down is detected.
+// Returns the cause's own message rather than the proxy URL — the URL may carry credentials.
+function proxyDownMessage(e: unknown): string | null {
+  for (let cur: unknown = e; cur != null; cur = (cur as { cause?: unknown }).cause) {
+    if (typeof cur !== 'object') break;
+    const code = (cur as { code?: string }).code ?? '';
+    const msg = (cur as { message?: string }).message ?? '';
+    if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'ECONNRESET') return msg;
+    if (code === 'UND_ERR_PRX_CONN') return msg;
+    if (code === 'UND_ERR_ABORTED' && msg.startsWith('Proxy response')) return msg;
+  }
+  return null;
+}
+
+/** Returns global `fetch` when no proxy is set; returns an undici fetch routed through `ProxyAgent(proxy)` when it is. */
+export function linkedinFetch(env?: { LINKEDIN_PROXY?: string }): FetchLike {
+  const proxy = env?.LINKEDIN_PROXY;
+  if (!proxy) return fetch as FetchLike;
+  const cached = proxyAgentCache.get(proxy);
+  const agent = cached ?? new ProxyAgent(proxy);
+  if (!cached) proxyAgentCache.set(proxy, agent);
+  // The global and undici RequestInit types diverge in their BodyInit definitions; our callers
+  // never send a body on LinkedIn requests, so the double-cast is safe.
+  return async (url, init) => {
+    try {
+      return await undiciFetch(url, { ...init, dispatcher: agent } as unknown as Parameters<typeof undiciFetch>[1]) as unknown as ReturnType<FetchLike>;
+    } catch (e) {
+      const msg = proxyDownMessage(e);
+      if (msg !== null) throw new LinkedInProxyDown(`proxy down: ${msg}`);
+      throw e;
+    }
+  };
+}
 
 // ---- per-run stats ----------------------------------------------------------
 
@@ -156,6 +196,12 @@ async function getPatient(url: string, opts: PatientOpts): Promise<string> {
     }
     catch (e) {
       pendingQuickRetry = 0;
+      if (e instanceof LinkedInProxyDown) {
+        liStats.blocks++;
+        if (!hadBlock) { liStats.blockedRequests++; hadBlock = true; }
+        liStats.failed++;
+        throw e;
+      }
       const blocked = e instanceof LinkedInBlocked;
       const transient = blocked || /^HTTP 5\d\d$|fetch failed|timeout|aborted/i.test((e as Error).message);
       if (!transient) throw e;
@@ -215,7 +261,7 @@ export async function fetchLinkedinSearch(
   cfg: LinkedInConfig,
   opts: { fetchImpl?: FetchLike; sleep?: (ms: number) => Promise<void>; log?: (msg: string) => void; random?: () => number } = {},
 ): Promise<SourceResult> {
-  const { fetchImpl = fetch as FetchLike, sleep = sleepMs, log = console.error, random = Math.random } = opts;
+  const { fetchImpl = linkedinFetch(process.env), sleep = sleepMs, log = console.error, random = Math.random } = opts;
   const errors: SourceError[] = [];
   const rows: ScanRow[] = [];
   const seen = new Set<string>();
@@ -287,7 +333,7 @@ type FetchLinkedinJdOpts = {
  */
 export async function fetchLinkedinJd(id: string, opts: FetchLinkedinJdOpts = {}): Promise<string | null> {
   const {
-    fetchImpl = fetch as FetchLike,
+    fetchImpl = linkedinFetch(process.env),
     sleep = sleepMs,
     cap = 40,
     gapMs = 2000,

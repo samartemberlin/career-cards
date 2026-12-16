@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fetchLinkedinJd, fetchLinkedinSearch, LinkedInBlocked, parseCards, parseJobPosting, resetLinkedinJdBudget, linkedinStats, linkedinReportLine, resetLinkedinStats, appendLinkedinStepSummary } from '../../../src/pipeline/sources/linkedin.ts';
+import { fetchLinkedinJd, fetchLinkedinSearch, LinkedInBlocked, LinkedInProxyDown, linkedinFetch, parseCards, parseJobPosting, resetLinkedinJdBudget, linkedinStats, linkedinReportLine, resetLinkedinStats, appendLinkedinStepSummary } from '../../../src/pipeline/sources/linkedin.ts';
 import { jobKey } from '../../../src/pipeline/keys.ts';
 
 const searchHtml = readFileSync(new URL('../../fixtures/linkedin-search.html', import.meta.url), 'utf8');
@@ -329,6 +329,24 @@ describe('stats', () => {
       rmSync(dir, { recursive: true });
     }
   });
+
+  test('a proxy-down error is counted as 1 request, 1 block, 1 failed; no retries', async () => {
+    const rows = await fetchLinkedinSearch(
+      { queries: ['A'], block_waits_minutes: [1, 3], delay_seconds: 0 },
+      {
+        fetchImpl: () => { throw new LinkedInProxyDown('proxy down: connection refused'); },
+        sleep: async () => { throw new Error('must not sleep'); },
+        log() {},
+      },
+    );
+    assert.equal(rows.length, 0);
+    assert.match(rows.errors[0]!.error, /proxy/i);
+    const s = linkedinStats();
+    assert.equal(s.requests, 1);
+    assert.equal(s.blocks, 1);
+    assert.equal(s.blockedRequests, 1);
+    assert.equal(s.failed, 1);
+  });
 });
 
 test('LinkedInBlocked is an Error subclass', () => {
@@ -336,4 +354,117 @@ test('LinkedInBlocked is an Error subclass', () => {
   assert.ok(e instanceof Error);
   assert.ok(e instanceof LinkedInBlocked);
   assert.equal(e.message, 'blocked');
+});
+
+test('linkedinFetch without a proxy is global fetch', () => {
+  assert.equal(linkedinFetch({}), fetch);
+});
+
+test('linkedinFetch routes requests through LINKEDIN_PROXY', async () => {
+  // undici's ProxyAgent uses CONNECT tunneling (proxyTunnel: true by default) even for plain-HTTP
+  // targets. The mock proxy handles CONNECT, then replies to the inner HTTP request so we can
+  // reconstruct "GET http://host/path" from the tunnel target + inner request line.
+  const { createServer } = await import('node:http');
+  let sawRequest = '';
+  const srv = createServer();
+  srv.on('connect', (req, socket) => {
+    const host = (req.url ?? '').replace(/:80$/, ''); // "example.test:80" → "example.test"
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', (data) => {
+      const firstLine = data.toString().split('\r\n')[0] ?? '';  // "GET /x HTTP/1.1"
+      const [method, path] = firstLine.split(' ');
+      sawRequest = `${method} http://${host}${path}`;            // "GET http://example.test/x"
+      socket.write('HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nproxy-body');
+      socket.end();
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address() as { port: number };
+  try {
+    const fetchFn = linkedinFetch({ LINKEDIN_PROXY: `http://127.0.0.1:${port}` });
+    const response = await fetchFn('http://example.test/x');
+    const body = await response.text();
+    assert.equal(sawRequest, 'GET http://example.test/x');
+    assert.equal(body, 'proxy-body');
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});
+
+test('search: a dead proxy stops LinkedIn at once, no block waits', async () => {
+  const bigSleeps: number[] = [];
+  const rows = await fetchLinkedinSearch(
+    { queries: ['A'], block_waits_minutes: [1, 3, 7], delay_seconds: 0 },
+    {
+      fetchImpl: () => { throw new LinkedInProxyDown('proxy connection refused'); },
+      sleep: async (ms) => { if (ms >= 60000) bigSleeps.push(ms); },
+      log() {},
+    },
+  );
+  assert.equal(bigSleeps.length, 0, 'must not wait after a proxy-down error');
+  assert.equal(rows.length, 0);
+  assert.match(rows.errors[0]!.error, /proxy/i);
+});
+
+test('no proxy: network ECONNRESET from LinkedIn gets one transient retry, not a proxy-down stop', async () => {
+  // Without a proxy, ECONNRESET from LinkedIn must follow the existing transient-retry path
+  // (one quick retry, per-query error) — not map to LinkedInProxyDown and stop the whole search.
+  let calls = 0;
+  const sleeps: number[] = [];
+  const rows = await fetchLinkedinSearch(
+    { queries: ['A'], block_waits_minutes: [1, 3], delay_seconds: 0 },
+    {
+      fetchImpl: () => {
+        calls++;
+        const inner = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+        throw Object.assign(new TypeError('fetch failed'), { cause: inner });
+      },
+      sleep: async (ms) => { sleeps.push(ms); },
+      log() {},
+    },
+  );
+  assert.equal(calls, 2, 'initial attempt + one transient retry');
+  assert.ok(!sleeps.some((ms) => ms >= 60000), 'no long block waits');
+  assert.ok(!rows.errors.some((e) => /proxy/i.test(e.error)), 'not treated as proxy-down');
+  assert.equal(rows.length, 0);
+});
+
+test('proxy + ECONNREFUSED on connect → immediate stop, no block waits (real mapping)', async () => {
+  // Uses linkedinFetch itself so proxyDownMessage is exercised on the real undici error shape.
+  const { createServer } = await import('node:http');
+  const tmpSrv = createServer();
+  await new Promise<void>((r) => tmpSrv.listen(0, '127.0.0.1', r));
+  const { port } = tmpSrv.address() as { port: number };
+  await new Promise<void>((r) => tmpSrv.close(() => r())); // port now closed → ECONNREFUSED
+
+  const bigSleeps: number[] = [];
+  const rows = await fetchLinkedinSearch(
+    { queries: ['A'], block_waits_minutes: [1, 3, 7], delay_seconds: 0 },
+    {
+      fetchImpl: linkedinFetch({ LINKEDIN_PROXY: `http://127.0.0.1:${port}` }),
+      sleep: async (ms) => { if (ms >= 60000) bigSleeps.push(ms); },
+      log() {},
+    },
+  );
+  assert.equal(bigSleeps.length, 0, 'must not wait after proxy-down');
+  assert.equal(rows.length, 0);
+  assert.match(rows.errors[0]!.error, /proxy/i);
+});
+
+test('proxy CONNECT 502 → LinkedInProxyDown (real mapping)', async () => {
+  // Exercises the UND_ERR_ABORTED / 'Proxy response (502)' path in proxyDownMessage.
+  const { createServer } = await import('node:http');
+  const srv = createServer();
+  srv.on('connect', (_req, socket) => {
+    socket.write('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    socket.end();
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address() as { port: number };
+  try {
+    const fetchFn = linkedinFetch({ LINKEDIN_PROXY: `http://127.0.0.1:${port}` });
+    await assert.rejects(() => fetchFn('http://example.test/x'), LinkedInProxyDown);
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
 });
