@@ -1,6 +1,6 @@
 // Free text goes to the router, which may only answer or pick one catalogued action. Whatever it picks, code decides
 // what runs: confirm actions become a code-written proposal, and the router's own reply is dropped for any action.
-import { CATALOGUE, RouterOutputSchema } from './catalogue.ts';
+import { CATALOGUE, REPLY_MAX, RouterOutputSchema } from './catalogue.ts';
 import type { RouterOutput } from './catalogue.ts';
 import { proposal } from './confirm.ts';
 import type { Proposal } from './marker.ts';
@@ -21,7 +21,11 @@ import type { Trigger } from './command.ts';
 
 export const SORRY_REPLY = (): string => {
   const verbs = CATALOGUE.filter((s) => HANDLERS[s.id]).map((s) => s.verbs[0]);
-  return `Sorry, I couldn't work that out. Try again, or use one of: ${verbs.join(', ')}.`;
+  return [
+    "Sorry, I couldn't work that out. Try asking in your own words, for example:",
+    '"why does this job match me?" — "what should I change in my CV?" — "is this posting still open?"',
+    `Or use a command: ${verbs.join(', ')}.`,
+  ].join('\n');
 };
 
 export async function route(
@@ -49,6 +53,8 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
     if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message), uncounted: true };
     if (e instanceof StageOutputInvalid) {
       ctx.log(`router output invalid on ${ctx.action.id}: ${e.message}`);
+      // Both attempts gave prose: use it as a plain answer (no action, goes through the same sanitisation path).
+      if (e.prose) return { text: e.prose.slice(0, REPLY_MAX) };
       return { text: SORRY_REPLY() };
     }
     return { text: stageErrorReply(e, ctx.log) };

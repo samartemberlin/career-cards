@@ -1,11 +1,12 @@
-// One model call for a bot stage. No repair retry: an answer that fails the schema gets the sorry reply and runs
-// nothing, so a model steered by job text can't talk its way through a second attempt.
+// One model call for a bot stage, with one retry on a bad answer.
 import type { z } from 'zod';
 import { QuotaExhausted, callLLM } from '../../pipeline/llm.ts';
-import type { CallOpts, LlmConfig, Message } from '../../pipeline/llm.ts';
+import type { CallOpts, LlmConfig, Message, Usage } from '../../pipeline/llm.ts';
 import { PrivacyError } from '../../privacy.ts';
 
 export class StageOutputInvalid extends Error {
+  /** Set when both attempts gave prose (no JSON object found), not when schema validation failed on a real object. */
+  prose?: string;
   constructor(message: string) {
     super(message);
     this.name = 'StageOutputInvalid';
@@ -42,6 +43,16 @@ export function parseJsonObject(text: string): unknown {
   throw new StageOutputInvalid('no JSON object in the answer');
 }
 
+const tokenCount = (u: Usage): number => u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0);
+
+function trySchema<T>(text: string, schema: z.ZodType<T>): StageOutputInvalid | T {
+  const obj = parseJsonObject(text); // throws StageOutputInvalid when no JSON object
+  const parsed = schema.safeParse(obj);
+  // Paths only: the values are model output.
+  if (!parsed.success) return new StageOutputInvalid(`schema: ${parsed.error.issues.map((i) => i.path.join('.') || '(root)').join(', ')}`);
+  return parsed.data;
+}
+
 export async function callStage<T>(
   messages: Message[],
   schema: z.ZodType<T>,
@@ -50,13 +61,40 @@ export async function callStage<T>(
   const opts: CallOpts = { ...o.call };
   if (o.signal) opts.signal = o.signal;
   if (o.log) opts.log = o.log;
-  const r = await callLLM(o.llm, messages, opts);
-  o.log?.(`bot: model ${r.provider}/${r.model}`);
-  const parsed = schema.safeParse(parseJsonObject(r.text));
-  // Paths only: the values are model output.
-  if (!parsed.success) throw new StageOutputInvalid(`schema: ${parsed.error.issues.map((i) => i.path.join('.') || '(root)').join(', ')}`);
-  const u = r.usage;
-  return { value: parsed.data, model: r.model, tokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0) };
+
+  const r1 = await callLLM(o.llm, messages, opts);
+  o.log?.(`bot: model ${r1.provider}/${r1.model}`);
+
+  try {
+    const v = trySchema(r1.text, schema);
+    if (!(v instanceof StageOutputInvalid)) return { value: v, model: r1.model, tokens: tokenCount(r1.usage) };
+  } catch (e) {
+    if (!(e instanceof StageOutputInvalid)) throw e;
+  }
+
+  // Retry once: append the first answer as the assistant turn and ask for JSON explicitly.
+  const msgs2: Message[] = [
+    ...messages,
+    { role: 'assistant', content: r1.text },
+    { role: 'user', content: 'Answer again as one JSON object only, matching the required format.' },
+  ];
+  const r2 = await callLLM(o.llm, msgs2, opts);
+  const tokens = tokenCount(r1.usage) + tokenCount(r2.usage);
+
+  let err2: StageOutputInvalid;
+  try {
+    const v = trySchema(r2.text, schema);
+    if (!(v instanceof StageOutputInvalid)) return { value: v, model: r2.model, tokens };
+    err2 = v;
+  } catch (e) {
+    if (!(e instanceof StageOutputInvalid)) throw e;
+    err2 = e;
+  }
+
+  // If both answers were prose (no JSON object at all), attach the second answer for the router's prose fallback.
+  const err = new StageOutputInvalid(err2.message);
+  if (err2.message === 'no JSON object in the answer') err.prose = r2.text.trim();
+  throw err;
 }
 
 const isAbort = (e: unknown) => e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError');

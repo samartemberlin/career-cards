@@ -204,7 +204,7 @@ test('an invalid advisor reply posts the sorry line', async () => {
     const s = await setup({ reply });
     const r = await explainFit(s.ctx, {});
     assert.deepEqual(r, { text: "Sorry, the model's answer didn't check out. Try again." });
-    assert.equal(s.m.calls.length, 1);
+    assert.equal(s.m.calls.length, 2); // one retry on an invalid answer
   }
 });
 
