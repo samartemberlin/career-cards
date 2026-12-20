@@ -151,7 +151,7 @@ source lists them again next run (each scan starts with an empty history), so so
 
 ## What changes elsewhere
 
-- AGENTS.md "cards are immutable" becomes: the bot never edits card text, and moves cards only in refresh and refilter.
+- INVARIANTS.md rule 11 becomes: the bot never edits card text, and moves cards only in refresh and refilter.
 - product.md "old jobs are never rescored" is dropped.
 - The scope guard ([scoped.ts](../../../src/trello/scoped.ts)) gains a list move, limited to the moves above.
 
