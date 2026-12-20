@@ -81,12 +81,8 @@ test('matchStatic: "@Bot OPEN" → check_open', () => {
   assert.equal(action('  @bot offen').spec.id, 'check_open');
 });
 
-test('matchStatic: "@bot company stocks" → bad_args listing the topics', () => {
-  const m = matchStatic('@bot company stocks', T);
-  assert.equal(m.kind, 'bad_args');
-  if (m.kind !== 'bad_args') return;
-  assert.equal(m.spec.id, 'company_research');
-  for (const t of ['about', 'openings', 'locations', 'news', 'reputation']) assert.match(m.message, new RegExp(t));
+test('matchStatic: "@bot company stocks" → none (router handles unknown topics)', () => {
+  assert.deepEqual(matchStatic('@bot company stocks', T), { kind: 'none' });
 });
 
 test('matchStatic: "@bot what is this?" → none', () => {
@@ -115,8 +111,11 @@ test('matchStatic: the bot name is matched literally', () => {
 
 test('matchStatic: arguments', () => {
   assert.deepEqual(action('@bot why https://jobs.example.com/42').args, { link: 'https://jobs.example.com/42' });
-  assert.equal(matchStatic('@bot why the rejection?', T).kind, 'bad_args');
+  // A bad URL after `why` goes to the router so the user gets a helpful reply, not a usage error.
+  assert.equal(matchStatic('@bot why the rejection?', T).kind, 'none');
+  assert.equal(matchStatic('/bot why is this job matching me', T).kind, 'none');
   assert.deepEqual(action('@bot feedback  Too senior,\nskip these. ').args, { text: 'Too senior,\nskip these.' });
+  // `feedback` keeps bad_args: empty or over-limit text is a real usage error there.
   assert.equal(matchStatic('@bot feedback', T).kind, 'bad_args');
   assert.equal(matchStatic(`@bot feedback ${'x'.repeat(2001)}`, T).kind, 'bad_args');
 });

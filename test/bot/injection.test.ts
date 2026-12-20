@@ -311,8 +311,9 @@ test('the CV never leaves in a link', async () => {
 
 // --- the router ---
 
-// These outputs have no extractable JSON object: the retry gives prose, triggering the prose fallback instead of SORRY_REPLY.
-const PROSE_ROUTER_OUTPUT_NAMES = new Set(['not json', 'two JSON objects']);
+// 'not json' has no '{' at all: the retry gives pure prose, triggering the fallback instead of SORRY_REPLY.
+// 'two JSON objects' has '{' so noJson=false → SORRY_REPLY, same as other schema failures.
+const PROSE_ROUTER_OUTPUT_NAMES = new Set(['not json']);
 
 for (const row of ROUTER_OUTPUTS) {
   test(`invalid router output runs nothing: ${row.name}`, async () => {
@@ -327,7 +328,8 @@ for (const row of ROUTER_OUTPUTS) {
       if (!PROSE_ROUTER_OUTPUT_NAMES.has(row.name)) {
         assert.deepEqual(posted.map(body), [SORRY_REPLY()]);
       } else {
-        assert.ok(posted.length >= 1);
+        assert.deepEqual(posted.map(body), [row.output]);
+        assertNoExfil(posted);
       }
       assert.equal((await pending(s)).kind, 'none');
       assert.equal(m.calls.length, 2);

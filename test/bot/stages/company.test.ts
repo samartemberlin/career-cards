@@ -320,13 +320,13 @@ test('a router-picked company that is uncounted (no provider) still counts the r
   } finally { s.cleanup(); }
 });
 
-test('an unknown topic from text replies the usage', async () => {
+test('an unknown topic from text goes to the router', async () => {
+  // company + invalid topic → kind:'none' → router handles it
   const s = await setup();
   try {
     const posted = await say(s, '@samplebot company salary');
-    const spec = CATALOGUE.find((x) => x.id === 'company_research')!;
-    assert.deepEqual(posted.map(body), [`Use: ${spec.usage}`]);
-    assert.equal(s.m.calls.length, 0);
+    assert.deepEqual(posted.map(body), ['ROUTER-REPLY']);
+    assert.ok(s.m.calls.some((c) => c.stage === 'router'));
   } finally { s.cleanup(); }
 });
 

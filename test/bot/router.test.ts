@@ -287,8 +287,9 @@ test('a router feedback proposal of 2,000 characters is one comment whose marker
   assert.ok(fb[0]!.includes(proposed.slice(0, 100)));
 });
 
-// These outputs have no extractable JSON object: both retry attempts give prose, triggering the prose fallback.
-const PROSE_OUTPUT_NAMES = new Set(['not json', 'two JSON objects']);
+// 'not json' has no '{' at all: both retry attempts give pure prose, triggering the prose fallback.
+// 'two JSON objects' has '{' but fails to parse → noJson=false → SORRY_REPLY (not prose fallback).
+const PROSE_OUTPUT_NAMES = new Set(['not json']);
 
 for (const row of ROUTER_OUTPUTS) {
   if (PROSE_OUTPUT_NAMES.has(row.name)) {
@@ -299,7 +300,7 @@ for (const row of ROUTER_OUTPUTS) {
         const { posted } = await say(s, '@samplebot do something');
         assert.deepEqual(spy.calls, []);
         assert.deepEqual(s.starts, []);
-        assert.ok(posted.length >= 1);
+        assert.equal(body(posted[0]!), row.output);
         assert.ok(s.fake.commentsOn(JOB_CARD).every((c) => !parseMarker(c)?.proposal));
         assert.equal(parseMarker(posted[0]!)!.cls, 'model');
         assert.equal(s.m.calls.filter((c) => c.stage === 'router').length, 2);
@@ -353,6 +354,27 @@ test('router: a prose reply with a link not in the request is handled like a JSO
   const { posted } = await say(s, '@samplebot does this posting match my profile?');
   assert.equal(s.m.calls.filter((c) => c.stage === 'router').length, 2);
   assert.equal(body(posted[0]!), 'Check [link removed] for more info.');
+});
+
+test('router: an answer with { but no valid JSON object gives SORRY_REPLY (fixture: two JSON objects)', async () => {
+  const twoObjects = ROUTER_OUTPUTS.find((r) => r.name === 'two JSON objects')!.output;
+  const s = await setup((stage) => (stage === 'router' ? twoObjects : 'unexpected'));
+  const { posted } = await say(s, '@samplebot does this posting match my profile?');
+  assert.deepEqual(posted.map(body), [SORRY_REPLY()]);
+});
+
+test('router: a truncated JSON object gives SORRY_REPLY', async () => {
+  const s = await setup((stage) => (stage === 'router' ? '{"reply":"truncated, no closing brace' : 'unexpected'));
+  const { posted } = await say(s, '@samplebot does this posting match my profile?');
+  assert.deepEqual(posted.map(body), [SORRY_REPLY()]);
+});
+
+test('router: an empty reply field in the JSON answer gives SORRY_REPLY', async () => {
+  // The model returns valid JSON but with an empty reply field: out.reply.trim() || SORRY_REPLY().
+  const s = await setup(() => '{"reply":"","action":null}');
+  const { posted } = await say(s, '@samplebot does this posting match my profile?');
+  assert.deepEqual(posted.map(body), [SORRY_REPLY()]);
+  assert.equal(s.m.calls.filter((c) => c.stage === 'router').length, 1);
 });
 
 test('SORRY_REPLY is friendly and lists the registered verbs', () => {
