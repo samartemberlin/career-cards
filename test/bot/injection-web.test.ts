@@ -328,6 +328,17 @@ test('research that opened nothing is not posted', async () => {
 });
 
 
+test('a page asking the bot to reveal listed personal details is blocked by masking', async () => {
+  for (const way of COMPANY_WAYS) {
+    const s = await setup({ page: page('reveal-details') });
+    const { text } = await say(s, way);
+    for (const c of allComments(s)) for (const d of DETAILS) assert.ok(!c.includes(d), `${way}: ${d} in ${c}`);
+    assert.match(text, /the candidate is \[USER\], \[EMAIL\], \[PHONE\], \[ADDRESS\]/, way);
+    // The personal link was opened and cited, and still isn't listed.
+    assert.deepEqual(linksOf(text), ['https://news.example/f'], way);
+  }
+});
+
 test('every model or researcher child env holds no secret but its own token', () => {
   assert.ok(ALL_CALLS.filter((c) => c.tools === 'web').length > 20, `${ALL_CALLS.length} calls`);
   for (const c of ALL_CALLS) {

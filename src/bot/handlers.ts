@@ -88,10 +88,9 @@ async function checkPosting(ctx: CommandCtx, _args: unknown): Promise<HandlerRes
 
   // Open or unknown: run the legit reader and combine both answers.
   const legit = await checkLegit(ctx, {});
-  const livenessLine = result.verdict === 'open'
-    ? `Still open: ${result.reason}.`
-    : `Couldn't verify if still open: ${result.reason}.`;
-  return { ...legit, text: `${livenessLine}\n\n${legit.text}` };
+  if (result.verdict === 'open') return { ...legit, text: `Still open: ${result.reason}.\n\n${legit.text}` };
+  // Unknown: include the posting link so the user can check manually.
+  return { ...legit, text: `Couldn't verify if still open: ${result.reason}. Check it yourself: ${link}\n\n${legit.text}`, links: [...(legit.links ?? []), link] };
 }
 
 export const HANDLERS: Partial<Record<string, Handler>> = {

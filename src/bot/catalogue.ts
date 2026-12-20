@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { afterTrigger } from './command.ts';
 import type { Trigger } from './command.ts';
 
-export type Stage = 'code' | 'reader' | 'advisor' | 'researcher' | 'researcher+advisor';
+export type Stage = 'code' | 'reader' | 'advisor' | 'researcher';
 
 export type ActionSpec = {
   id: string;
@@ -50,7 +50,7 @@ export const CATALOGUE: ActionSpec[] = [
     }).strict(),
     textArgs: (rest) => ({ link: rest }),
     usage: 'why <link>',
-    about: 'why a job you found elsewhere has no card. Or ask "why does this job match me?" on a card.',
+    about: 'why a job you found elsewhere has no card. Or just ask "why does this job match me?" on a card.',
   },
   {
     id: 'record_feedback', verbs: ['feedback'], stage: 'code', router: 'confirm',

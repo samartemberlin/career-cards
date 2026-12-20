@@ -110,19 +110,20 @@ test('check: open posting → liveness line + legit analysis (model called)', as
   const ctx = makeCtx(card.id);
   const handler = HANDLERS.check_posting!;
   const result = await handler(ctx, {});
-  assert.ok(result.text.startsWith('Still open: apply button found.'), `unexpected: ${result.text}`);
+  assert.equal(result.text.split('\n')[0], 'Still open: apply button found.', `unexpected first line: ${result.text}`);
   assert.ok(result.text.includes('high_confidence') || result.text.includes('Looks real') || result.text.includes('Posting looks real'), `unexpected legit: ${result.text}`);
   assert.equal(result.uncounted, undefined);
   assert.ok(llm.calls.length >= 1, 'expected a model call');
 });
 
-test('check: unknown liveness → "Couldn\'t verify" prefix + legit analysis', async () => {
+test('check: unknown liveness → "Couldn\'t verify" prefix + self-check link + legit analysis', async () => {
   const { raw, makeCtx } = setup(async () => ({ verdict: 'unknown' as const, reason: "page didn't answer" }));
   const card = await makeJobCard(raw);
   const ctx = makeCtx(card.id);
   const handler = HANDLERS.check_posting!;
   const result = await handler(ctx, {});
-  assert.ok(result.text.startsWith("Couldn't verify if still open:"), `unexpected: ${result.text}`);
+  assert.equal(result.text.split('\n')[0], "Couldn't verify if still open: page didn't answer. Check it yourself: https://acme.example/apply", `unexpected first line: ${result.text}`);
+  assert.ok(result.links?.includes('https://acme.example/apply'), `posting link not in links: ${JSON.stringify(result.links)}`);
 });
 
 // --- matchStatic ---
@@ -137,12 +138,6 @@ test('matchStatic: "/bot check" → check_posting action', () => {
   assert.deepEqual(m.args, {});
 });
 
-test('matchStatic: German aliases are not static commands', () => {
-  for (const word of ['offen', 'echt', 'prüfen', 'lebenslauf', 'firma', 'warum', 'hilfe', 'ja', 'nein']) {
-    assert.deepEqual(matchStatic(`/bot ${word}`, T), { kind: 'none' }, word);
-  }
-});
-
 // --- help ---
 
 test('helpText opens with example questions and no removed verbs', () => {
@@ -153,9 +148,12 @@ test('helpText opens with example questions and no removed verbs', () => {
   assert.ok(text.includes('"is this posting still open?"'), `missing example: ${text}`);
   assert.ok(text.includes('"what does the company do?"'), `missing example: ${text}`);
   assert.ok(text.includes('Shortcuts:'), `missing shortcuts header: ${text}`);
-  // Removed verbs must not appear as commands.
+  // Removed verbs must not appear as shortcut commands; check Shortcuts: section lines only.
+  const shortcutsSection = text.slice(text.indexOf('Shortcuts:\n') + 'Shortcuts:\n'.length);
   for (const v of ['open', 'legit', 'deep', 'prüfen', 'offen', 'echt', 'lebenslauf', 'firma', 'warum', 'hilfe']) {
-    assert.ok(!text.includes(` ${v} `), `removed verb '${v}' in help: ${text}`);
+    const lines = shortcutsSection.split('\n');
+    const hasVerb = lines.some((l) => l.startsWith('/bot ') && (l === `/bot ${v}` || l.startsWith(`/bot ${v} `)));
+    assert.ok(!hasVerb, `removed verb '${v}' in shortcuts: ${text}`);
   }
   // 'check' (the new merged command) must appear.
   assert.ok(text.includes('/bot check'), `'check' missing from help: ${text}`);

@@ -41,7 +41,7 @@ export class ResearchRefused extends Error {
   }
 }
 
-// Below the 300 s comment timeout: `deep` still needs an advisor call after this.
+// Below the 300 s comment timeout: leaves room to format and post the reply.
 export const RESEARCH_TIMEOUT_MS = 180_000;
 const MAX_TURNS = '12';
 const HOUR = 3600 * 1000;
