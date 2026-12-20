@@ -65,9 +65,7 @@ export const CATALOGUE: ActionSpec[] = [
   { ...simple('start_run', ['run'], 'code', 'starts a manual run.'), router: 'confirm' },
   {
     id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'confirm', dryRun: true,
-    args: z.object({}).strict(),
-    textArgs: (rest) => (rest ? { text: rest } : {}),
-    usage: 'refilter',
+    args: NoArgs, textArgs: () => ({}), usage: 'refilter',
     about: "re-applies your current Profiles to every run column: hides cards that no longer match, brings back ones it hid that match again.",
   },
 ];

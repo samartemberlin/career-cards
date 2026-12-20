@@ -5,7 +5,7 @@ import { ImmutableCardError, scopeUserBoards } from '../../src/trello/scoped.ts'
 import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { TCard, TCloseAction, TComment, TMember } from '../../src/trello/api.ts';
 import type { CommandCtx } from '../../src/bot/handlers.ts';
-import { APPLY_BUDGET_MS, PLAN_BUDGET_MS, hideMarker, planRefilter, planText, refilterColumn } from '../../src/bot/refilter.ts';
+import { APPLY_BUDGET_MS, HANDLER_BUDGET_MS, PLAN_BUDGET_MS, hideMarker, planRefilter, planText, refilterColumn } from '../../src/bot/refilter.ts';
 import { CANCEL_MARKER, HIDE_MARKER, RESTORE_MARKER } from '../../src/trello/refilter-marker.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { UserConfig } from '../../src/config/schema.ts';
@@ -487,6 +487,44 @@ test('planning budget cut short: partial plan with partial-coverage note; second
     assert.match(r.text, /not yet planned/);
     assert.match(r.text, /refilter.*again/);
     assert.ok(r.proposal, 'still proposed despite partial plan');
+  } finally {
+    Date.now = realNow;
+    (s.api as unknown as Record<string, unknown>).listCards = realListCards;
+  }
+});
+
+test('overall budget: slow compile + apply hits overall deadline immediately, reply has run-again note', async () => {
+  let compileSlow = false;
+  let planningDone = false;
+
+  const s = await setup({
+    compile: () => { compileSlow = true; return BERLIN_ONLY; },
+  });
+
+  // Intercept listCards to know when planning has finished.
+  const realListCards = s.api.listCards;
+  (s.api as unknown as Record<string, unknown>).listCards = async (id: string) => {
+    const result = await (realListCards as (id: string) => Promise<unknown>)(id);
+    planningDone = true;
+    return result;
+  };
+
+  const baseNow = Date.now();
+  const realNow = Date.now;
+  // After compile, the clock is near the overall deadline (planning still fits).
+  // After planning, the clock is past the overall deadline (apply gets zero budget).
+  Date.now = () => {
+    if (planningDone) return baseNow + HANDLER_BUDGET_MS + 1;
+    if (compileSlow) return baseNow + HANDLER_BUDGET_MS - 100;
+    return baseNow;
+  };
+
+  try {
+    const r = await s.run({ confirmed: true });
+    // Apply got no budget: Munich is left undone.
+    assert.match(r.text, /left undone \(time limit\)/);
+    assert.match(r.text, /run `refilter` again for them/);
+    assert.equal(await s.closed(s.munich), false);
   } finally {
     Date.now = realNow;
     (s.api as unknown as Record<string, unknown>).listCards = realListCards;

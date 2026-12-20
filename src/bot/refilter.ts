@@ -20,6 +20,11 @@ import { stageOpts } from './stages/handler.ts';
 
 export type RefilterPlan = { hide: { card: TCard; reason: string }[]; restore: TCard[]; unchanged: number };
 
+/**
+ * Overall cap from handler entry to reply, well inside the dispatcher's 300 s comment timeout.
+ * Planning and apply each cap at the earlier of their own budget and this deadline.
+ */
+export const HANDLER_BUDGET_MS = 240_000;
 /** Stops starting writes this long after compile and planning finish, inside the comment's 5-minute timeout. */
 export const APPLY_BUDGET_MS = 180_000;
 /** Stops planning columns after this long; the confirmed run then applies only what was planned. */
@@ -216,6 +221,9 @@ async function checkTriggerCard(ctx: CommandCtx): Promise<HandlerResult | null> 
  * out for every open run column.
  */
 export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<HandlerResult> {
+  // One overall deadline from handler entry, well inside the dispatcher's comment timeout.
+  const overallDeadline = Date.now() + HANDLER_BUDGET_MS;
+
   const where = await checkTriggerCard(ctx);
   if (where) return where;
 
@@ -229,7 +237,7 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   if (columns.length === 0) return { text: NO_COLUMNS };
 
   // Plan columns sequentially so a slow column doesn't block others and the budget can cut the loop.
-  const planDeadline = Date.now() + PLAN_BUDGET_MS;
+  const planDeadline = Math.min(Date.now() + PLAN_BUDGET_MS, overallDeadline);
   const plans: RefilterPlan[] = [];
   for (const col of columns) {
     if (Date.now() >= planDeadline || ctx.signal.aborted) break;
@@ -238,8 +246,8 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   const columnsSkipped = columns.length - plans.length;
   const merged = mergePlans(plans);
 
-  // Budget starts after compile and planning, before writes.
-  const deadline = Date.now() + APPLY_BUDGET_MS;
+  // Apply budget starts after compile and planning; capped at the overall deadline.
+  const deadline = Math.min(Date.now() + APPLY_BUDGET_MS, overallDeadline);
 
   const partialNote = columnsSkipped > 0
     ? `\n${columnsSkipped} ${columnsSkipped === 1 ? 'column' : 'columns'} not yet planned; run \`refilter\` again.`

@@ -531,9 +531,8 @@ test('cardComments cursor: second page uses before=<oldest id of first page>, st
   assert.equal(result[50]!.id, 'b001');
 });
 
-test('cardComments stops at the hard cap', async () => {
+test('cardComments stops at a custom limit of 50', async () => {
   const clock = makeClock();
-  // Return 50 items per page; with hard cap 50, only one page should be fetched.
   const makeAction = (id: string) => ({
     id, idMemberCreator: 'u1', date: '2026-11-17T01:00:00.000Z', type: 'commentCard',
     memberCreator: { username: 'alice' },
@@ -543,8 +542,26 @@ test('cardComments stops at the hard cap', async () => {
   const { fetchImpl, calls } = makeFetch([okJson(page1)]);
   const api = createTrelloClient({ key: 'k', token: 't', fetchImpl, sleep: clock.sleep, now: clock.now });
   const result = await api.cardComments('c1', { limit: 50 });
-  assert.equal(calls.length, 1, 'only one page at hard cap');
+  assert.equal(calls.length, 1, 'one page when hard cap reached');
   assert.equal(result.length, 50);
+});
+
+test('cardComments default cap: 20 full pages → exactly 20 requests and 1000 results', async () => {
+  const clock = makeClock();
+  const makeAction = (pageNum: number, i: number) => ({
+    id: `p${pageNum}i${String(i).padStart(2, '0')}`,
+    idMemberCreator: 'u1', date: '2026-11-17T01:00:00.000Z', type: 'commentCard',
+    memberCreator: { username: 'alice' },
+    data: { text: `page ${pageNum} comment ${i}`, card: { id: 'c1' }, board: { id: 'b1' } },
+  });
+  const pages = Array.from({ length: 20 }, (_, p) =>
+    okJson(Array.from({ length: 50 }, (_, i) => makeAction(p, i))),
+  );
+  const { fetchImpl, calls } = makeFetch(pages);
+  const api = createTrelloClient({ key: 'k', token: 't', fetchImpl, sleep: clock.sleep, now: clock.now });
+  const result = await api.cardComments('c1');
+  assert.equal(calls.length, 20, 'exactly 20 pages to reach the 1000-item default cap');
+  assert.equal(result.length, 1000);
 });
 
 test('cardCloseActions asks for the newest archive or unarchive and flattens it', async () => {
