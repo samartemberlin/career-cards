@@ -1,0 +1,76 @@
+# User guide
+
+> Describes the bot after [bot-actions](roadmap/pending/bot-actions.md) is built. Not all of it works yet.
+
+Every night the bot searches for jobs that fit what you wrote on your **Config** board and adds them to your **Jobs**
+board as cards, best first, each with a short summary. You sort them. When the results look wrong, you ask the bot why,
+fix your Config, and re-apply it.
+
+## Your boards
+
+**Config** has one list per profile (one kind of job you're looking for), with fixed cards you answer in your own words:
+where you work, roles you'd take, words to avoid, your dream job, and so on. Notes in brackets are fine:
+`Avoid: Werkstudent (unless it's a paid internship for fresh graduates)`. Its **Config** list holds settings, such as
+the minimum score; its **Runs** list shows whether each run worked.
+
+**Jobs**, left to right:
+
+| List | What it holds | Who puts cards there |
+|---|---|---|
+| `Nov 17 · 12:12` (one per run) | the jobs one run found, best first, under its `ℹ️ Run` card | the bot |
+| To apply | jobs you want to apply for | you |
+| Applied | you sent the application | you |
+| Interview | you were invited to any next stage | you |
+| Rejected | they said no after you applied | you |
+| Closed | the posting stopped taking applications before you applied | the bot, when it checks |
+| Irrelevant | no longer fits your Config | the bot, when you refilter |
+
+Every card that ever enters **To apply** gets the **Interesting** label, and keeps it wherever it goes next, so later
+you can still see which jobs you wanted, even ones you were too late for.
+
+The `ℹ️ Run · 252 new · 1907 filtered · 120 deferred` card says: 252 cards written, 1907 jobs filtered out, 120 good
+candidates not reached this time (the card says why).
+
+## Talking to the bot
+
+Write a comment starting with `/bot` on a card, in plain words. The answer appears as a comment on the **same card**,
+usually within half a minute. The bot does what you asked and then tells you what it did; it doesn't ask "are you
+sure?".
+
+### Keep the board current
+
+| Write | Where | The bot |
+|---|---|---|
+| `/bot search again` | anywhere | starts a search now; new jobs get a new column |
+| `/bot refresh` | anywhere | moves cards whose posting has closed to **Closed** (from run columns and To apply) |
+| `/bot is this still open?` | a job card | checks; moves it to Closed if it closed (cards in Applied and later only get the answer) |
+| `/bot what did the last run find?` | anywhere | the latest run's numbers and a link |
+
+The nightly run also refreshes the board, so closed postings leave your run columns on their own.
+
+### Understand and fix the search
+
+| Write | Where | The bot |
+|---|---|---|
+| `/bot why do I see this card?` | a job card | which profile it matched, the filters it passed, its score, and what to change if you don't want jobs like it |
+| `/bot not for me, too senior` | a job card | tells you which Config card to change and what to write |
+| `/bot would this card stay if I refilter?` | a job card | checks it against your Config as it is now; changes nothing |
+| `/bot why didn't I get https://…?` | anywhere | whether we search that site, which filter dropped the job, and what to change |
+| `/bot what other titles should I search?` | anywhere | job titles close to yours, to add to *Role names I'd take* |
+| `/bot refilter` | any Jobs card | applies your current Config to all run columns and To apply: cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. The reply sums up what moved and why |
+
+A typical loop: ask *why do I see this card?* or say *not for me, …* → edit the Config card the bot names →
+`/bot refilter` → read the summary.
+
+### Anything else
+
+Ask anything about a card, your Config, your filters or a run: `/bot what does deferred mean?`. The bot answers but
+never changes anything for a question. `/bot help` shows example sentences.
+
+## What the bot won't do
+
+- **Edit your cards or your Config.** It tells you what to change; you change it.
+- **Move cards when you tell it what happened** (*"I applied"*): drag the card yourself.
+- **Apply for you**, write CVs or cover letters: use career-ops in Claude Code for that.
+- **Undo.** Cards it moves stay visible in Closed or Irrelevant; drag one back if needed. After you fix your Config,
+  `refilter` brings back the ones it moved to Irrelevant.
