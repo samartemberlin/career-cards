@@ -29,11 +29,13 @@ export function readOnlyClient(api: BotApi): BotApi {
     checklist: (id) => api.checklist(id),
     labels: (boardId) => api.labels(boardId),
     cardComments: (cardId, o) => api.cardComments(cardId, o),
+    cardCloseActions: (cardId) => api.cardCloseActions(cardId),
     boardComments: (boardId, o) => api.boardComments(boardId, o),
     action: (id) => api.action(id),
 
     // Writes — async so the guard fires as a rejected Promise, not a synchronous throw
     archiveCard: (_cardId) => deny('archiveCard'),
+    restoreCard: (_cardId) => deny('restoreCard'),
     attachText: (_cardId, _name, _text) => deny('attachText'),
     comment: (_cardId, _text) => deny('comment'),
     createCard: (_c) => deny('createCard'),

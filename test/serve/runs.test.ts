@@ -212,6 +212,19 @@ test('serialStarter: two concurrent starts → one started, one busy; free again
   assert.equal(await startRun(s, 'manual', () => {}), 'started');
 });
 
+test('serialStarter: a look with claim: false takes no slot, and sees a start in flight', async () => {
+  let release!: () => void;
+  const s = serialStarter({ isRunning: async () => false, start: () => new Promise<void>((r) => { release = r; }) });
+  assert.equal(await s.isRunning({ claim: false }), false);
+  assert.equal(await s.isRunning({ claim: false }), false);
+  assert.equal(await s.isRunning(), false);
+  const started = s.start('manual');
+  assert.equal(await s.isRunning({ claim: false }), true);
+  release();
+  await started;
+  assert.equal(await s.isRunning({ claim: false }), false);
+});
+
 test('serialStarter: a failed start or check frees the slot', async () => {
   let fail: 'check' | 'start' | null = 'start';
   const s = serialStarter({

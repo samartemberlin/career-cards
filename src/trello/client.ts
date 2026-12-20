@@ -9,6 +9,7 @@ import {
   TChecklistSchema,
   TCheckItemSchema,
   TCommentActionSchema,
+  TCloseActionSchema,
 } from './api.ts';
 import type { TrelloApi, NewCard } from './api.ts';
 
@@ -324,6 +325,11 @@ export function createTrelloClient(o: {
     cardComments: (cardId, o) => call('GET', `/cards/${cardId}/actions`, {
       query: { filter: 'commentCard', limit: o?.limit ?? 50, memberCreator: true },
       schema: z.array(TCommentActionSchema),
+    }),
+
+    cardCloseActions: (cardId) => call('GET', `/cards/${cardId}/actions`, {
+      query: { filter: 'updateCard:closed', limit: 1 },
+      schema: z.array(TCloseActionSchema),
     }),
 
     boardComments: (boardId, o) => call('GET', `/boards/${boardId}/actions`, {

@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { scopeClient, scopeUserBoards, ScopeError, OriginalsWriteError, isOriginalsName } from '../../src/trello/scoped.ts';
+import { scopeBotClient, scopeClient, scopeUserBoards, ScopeError, OriginalsWriteError, isOriginalsName } from '../../src/trello/scoped.ts';
 import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { TrelloApi, TCard, TCardWithList, TList, TChecklist, TCheckItem, TBoard, TMember, TLabel } from '../../src/trello/api.ts';
 import { createTrelloClient } from '../../src/trello/client.ts';
 import { FakeTrello } from '../support/fake-trello.ts';
+import { HIDE_MARKER } from '../../src/trello/refilter-marker.ts';
 import type { Recording } from '../../tools/sample/scrub.ts';
 
 // --- stub builder --------------------------------------------------------
@@ -79,6 +80,7 @@ function makeStub(opts: StubOpts = {}): { api: TrelloApi; log: CallLog } {
     createChecklist: async (cardId, name) => { log.push({ method: 'createChecklist', args: [cardId, name] }); return makeChecklist({ idCard: cardId, name }); },
     addCheckItem: async (checklistId, name, checked) => { log.push({ method: 'addCheckItem', args: [checklistId, name, checked] }); return { id: 'ci1', name, state: 'incomplete', pos: 0 }; },
     cardComments: async (cardId, o) => { log.push({ method: 'cardComments', args: [cardId, o] }); return []; },
+    cardCloseActions: async (cardId) => { log.push({ method: 'cardCloseActions', args: [cardId] }); return []; },
     boardComments: async (boardId, o) => { log.push({ method: 'boardComments', args: [boardId, o] }); return []; },
     member: async (idOrUsername) => { log.push({ method: 'member', args: [idOrUsername] }); return { id: 'u1', username: idOrUsername }; },
     addBoardMember: async (boardId, memberId) => { log.push({ method: 'addBoardMember', args: [boardId, memberId] }); },
@@ -487,6 +489,15 @@ test('cardComments on an in-scope card passes through', async () => {
   assert.equal(log.filter((c) => c.method === 'cardComments').length, 1);
 });
 
+test('cardCloseActions: a foreign card throws ScopeError before the read; an in-scope card passes through', async () => {
+  const foreign = makeStub({ cardResult: () => makeCard({ id: 'card-other', idBoard: 'board-other' }) });
+  await assert.rejects(() => scopeClient(foreign.api, { boards: ['board1'] }).cardCloseActions('card-other'), ScopeError);
+  assert.equal(foreign.log.filter((c) => c.method === 'cardCloseActions').length, 0);
+  const own = makeStub({ cardResult: () => makeCard({ id: 'card1', idBoard: 'board1' }) });
+  await scopeClient(own.api, { boards: ['board1'] }).cardCloseActions('card1');
+  assert.equal(own.log.filter((c) => c.method === 'cardCloseActions').length, 1);
+});
+
 // --- boardComments: board-addressed, check before any request ----------------
 
 test('boardComments on a foreign board throws before any request', async () => {
@@ -539,4 +550,17 @@ test('member is a read and passes through without a scope check', async () => {
   const result = await scoped.member('alice');
   assert.equal(result.username, 'alice');
   assert.equal(log.filter((c) => c.method === 'member').length, 1);
+});
+
+test('restoreCard: a failed lookup of the bot\'s own member is not kept', async () => {
+  const { api, log } = makeStub({ cardResult: () => makeCard({ id: 'card1', idBoard: 'board1' }) });
+  let fail = true;
+  api.me = async () => { if (fail) throw new Error('trello down'); return { id: 'u1', username: 'bot' }; };
+  api.cardComments = async () => [{ id: 'c1', idMemberCreator: 'u1', username: 'bot', date: '2026-11-17T02:00:00.000Z', text: `${HIDE_MARKER} · X: "y"`, cardId: 'card1', boardId: 'board1' }];
+  api.cardCloseActions = async () => [{ id: 'a1', idMemberCreator: 'u1', date: '2026-11-17T02:00:01.000Z', closed: true }];
+  const bot = scopeBotClient(api, { boards: ['board1'], jobsBoard: 'board1' });
+  await assert.rejects(bot.restoreCard('card1'), /trello down/);
+  fail = false;
+  await bot.restoreCard('card1');
+  assert.deepEqual(log.filter((c) => c.method === 'setCardClosed').map((c) => c.args), [['card1', false]]);
 });

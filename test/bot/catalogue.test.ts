@@ -13,6 +13,7 @@ test('catalogue has exactly the spec rows', () => {
     ['record_feedback', 'feedback', 'code', 'confirm'],
     ['show_last_run', 'last', 'code', 'auto'],
     ['start_run', 'run', 'code', 'confirm'],
+    ['refilter_column', 'refilter', 'reader', 'confirm'],
   ]);
 });
 
@@ -53,6 +54,10 @@ test('router output: argument sets are closed', () => {
   assert.equal(ok({ id: 'explain_filter', args: { link: 'javascript:alert(1)' } }), false);
   assert.equal(ok({ id: 'record_feedback', args: { text: 'x'.repeat(2001) } }), false);
   assert.equal(ok({ id: 'record_feedback', args: { text: '' } }), false);
+  assert.equal(ok({ id: 'refilter_column', args: {} }), true);
+  assert.equal(ok({ id: 'refilter_column', args: { list: 'fa4e00000000000000000005' } }), true);
+  assert.equal(ok({ id: 'refilter_column', args: { list: 'Applied' } }), false);
+  assert.equal(ok({ id: 'refilter_column', args: { list: 'fa4e00000000000000000005', board: 'x' } }), false);
 });
 
 const T = { botUsername: 'bot', keyword: '/bot' };
@@ -119,6 +124,10 @@ test('matchStatic: arguments', () => {
   // `feedback` keeps bad_args: empty or over-limit text is a real usage error there.
   assert.equal(matchStatic('@bot feedback', T).kind, 'bad_args');
   assert.equal(matchStatic(`@bot feedback ${'x'.repeat(2001)}`, T).kind, 'bad_args');
+  assert.deepEqual(action('@bot feedback why exactly is this here?').args, { text: 'why exactly is this here?' });
+  assert.deepEqual(action('@bot refilter').args, {});
+  assert.equal(matchStatic('@bot refilter fa4e00000000000000000005', T).kind, 'none');
+  assert.deepEqual(matchStatic('@bot refilter this column please', T), { kind: 'none' });
 });
 
 test('matchStatic: a leading keyword works exactly like a leading @<botUsername>', () => {
