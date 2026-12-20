@@ -124,6 +124,7 @@ test('capClassOf maps every catalogue row', () => {
     company_research: 'research',
     explain_filter:   'model',
     record_feedback:  'static',
+    refresh_board:    'static',
     show_last_run:    'static',
     start_run:        'static',
   });

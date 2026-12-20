@@ -10,7 +10,7 @@ import { readingText } from '../compile/reading.ts';
 import { buildMasker, buildScoreContext, PrivacyError } from '../privacy.ts';
 import type { MaskedContext } from '../privacy.ts';
 import type { BotApi, TCard, TrelloApi } from '../trello/api.ts';
-import { runColumnName } from '../trello/cards.ts';
+import { runColumnName, parseJobLink } from '../trello/cards.ts';
 import { ConfigInvalid, readUserConfig } from '../trello/config.ts';
 import type { ConfigProblem, UserBoards } from '../trello/config.ts';
 import { loadJobIndex } from '../trello/job-index.ts';
@@ -18,6 +18,8 @@ import { checkBoardsPrivate } from '../trello/private.ts';
 import { readOnlyClient } from '../trello/read-only.ts';
 import { isGuardError, scopeUserBoards } from '../trello/scoped.ts';
 import { archiveRunCards, writeRunColumn } from './column.ts';
+import { refreshBoard, REFRESH_SHARE } from './refresh.ts';
+import { checkOpen as defaultCheckOpen } from '../bot/open.ts';
 import { createRunLog, secretsFromEnv } from './log.ts';
 import { isoDateIn, processJobs } from './process.ts';
 import type { ProcessDeps } from './process.ts';
@@ -49,6 +51,8 @@ export type RunDeps = {
   sink: (line: string) => void;
   /** Tests only: the compile step's retries. */
   compile?: { attempts?: number; pauseMs?: number };
+  /** Tests only: overrides the per-card open check for refresh. By default uses src/bot/open.ts checkOpen. */
+  refreshCheck?: (card: TCard) => Promise<{ verdict: 'open' | 'closed' | 'unknown' }>;
 };
 
 export type RunOpts = {
@@ -339,6 +343,34 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
         log(`run column ${column} failed: ${firstLine(message(e))}`);
       }
     }
+    // Refresh: check open run columns and To apply for closed postings.
+    // Gets at most REFRESH_SHARE of the total budget, measured from now.
+    {
+      const checkFn: (card: TCard) => Promise<{ verdict: 'open' | 'closed' | 'unknown' }> =
+        deps.refreshCheck ??
+        ((card) => {
+          const url = parseJobLink(card.desc);
+          if (!url) return Promise.resolve({ verdict: 'unknown' });
+          return defaultCheckOpen(url, { env: deps.env });
+        });
+      const refreshResult = await refreshBoard(api, deps.boards.jobs, {
+        deadline: Date.now() + budgetMs * REFRESH_SHARE,
+        timeZone: tz,
+        now: deps.now,
+        checkOpen: checkFn,
+        log,
+      });
+      stats.refresh = {
+        moved: refreshResult.moved.length,
+        unknown: refreshResult.unknown,
+        checked: refreshResult.checked,
+        left: refreshResult.left,
+      };
+      if (refreshResult.moved.length > 0) {
+        log(`refresh: moved ${refreshResult.moved.length} cards to Closed`);
+      }
+    }
+
     stats.archived = await archiveRunCards(api, index.toArchive, { deadline: t0 + budgetMs - ARCHIVE_MARGIN_MS, log });
 
     return await finish('ok');

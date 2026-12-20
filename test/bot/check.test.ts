@@ -93,15 +93,58 @@ test('check: non-job card → job-card hint, uncounted, no model call', async ()
   assert.equal(llm.calls.length, 0);
 });
 
-test('check: closed posting → "Looks closed: reason.", uncounted, no model call', async () => {
-  const { raw, llm, makeCtx } = setup(async () => ({ verdict: 'closed' as const, reason: 'posting removed' }));
-  const card = await makeJobCard(raw);
+test('check: closed posting in a run column → comment posted, card moved to Closed, reply says so', async () => {
+  const { raw, fake, llm, makeCtx } = setup(async () => ({ verdict: 'closed' as const, reason: 'posting removed' }));
+  const card = await makeJobCard(raw); // card is in 'Nov 12 · 01:00' (a run column)
   const ctx = makeCtx(card.id);
   const handler = HANDLERS.check_posting!;
   const result = await handler(ctx, {});
-  assert.equal(result.text, 'Looks closed: posting removed.');
+  assert.ok(result.text.includes('Looks closed: posting removed.'), `unexpected text: ${result.text}`);
+  assert.ok(result.text.includes('Closed'), `expected mention of Closed: ${result.text}`);
   assert.equal(result.uncounted, true);
   assert.equal(llm.calls.length, 0);
+
+  // A "Posting closed on …" comment was posted on the card
+  const comments = fake.commentsOn(card.id);
+  assert.ok(comments.some((c) => c.startsWith('Posting closed on')), `expected closed comment, got: ${JSON.stringify(comments)}`);
+
+  // Card is now in the Closed list
+  const lists = await raw.lists(JOBS_BOARD, 'open');
+  const closedList = lists.find((l) => l.name.trim().toLowerCase() === 'closed');
+  assert.ok(closedList, 'Closed list exists after check');
+  const boardCards = await raw.cards(JOBS_BOARD, { filter: 'open' });
+  const updatedCard = boardCards.find((c) => c.id === card.id);
+  assert.equal(updatedCard?.idList, closedList!.id, 'card moved to Closed list');
+});
+
+test('check: closed posting in Applied → "Looks closed: reason.", no move, no model call', async () => {
+  const { raw, fake, llm, makeCtx } = setup(async () => ({ verdict: 'closed' as const, reason: 'posting removed' }));
+  const applied = await raw.createList(JOBS_BOARD, 'Applied', 'bottom');
+  const card = await raw.createCard({
+    idList: applied.id,
+    name: '5 · Acme — Editor',
+    desc: jobCardDesc({
+      key: 'sample:acme:editor', company: 'Acme', title: 'Editor',
+      url: 'https://acme.example/apply', location: 'Berlin', posted: '2026-11-02',
+      deadline: '', jd: 'Join our editing team.', source: 'sample',
+    }).desc,
+    pos: 'bottom',
+  });
+  const ctx = makeCtx(card.id);
+  const handler = HANDLERS.check_posting!;
+  const result = await handler(ctx, {});
+  assert.equal(result.text, 'Looks closed: posting removed.', `unexpected text: ${result.text}`);
+  assert.equal(result.uncounted, true);
+  assert.equal(llm.calls.length, 0);
+
+  // No comment posted on the card
+  const comments = fake.commentsOn(card.id);
+  assert.equal(comments.length, 0, `no comment expected, got: ${JSON.stringify(comments)}`);
+
+  // Card stays in Applied
+  const boardCards = await raw.cards(JOBS_BOARD, { filter: 'open' });
+  const updatedCard = boardCards.find((c) => c.id === card.id);
+  assert.equal(updatedCard?.idList, applied.id, 'card stays in Applied');
 });
 
 test('check: open posting → liveness line + legit analysis (model called)', async () => {
@@ -157,6 +200,65 @@ test('helpText opens with example questions and no removed verbs', () => {
   }
   // 'check' (the new merged command) must appear.
   assert.ok(text.includes('/bot check'), `'check' missing from help: ${text}`);
+});
+
+// --- refresh_board handler ---
+
+test('/bot refresh: replies with counts and up to 10 card links for moved cards', async () => {
+  const { raw, makeCtx } = setup();
+  // Set up two run columns with job cards
+  const col1 = await raw.createList(JOBS_BOARD, 'Nov 10 · 01:00', 'bottom');
+  const col2 = await raw.createList(JOBS_BOARD, 'Nov 11 · 02:00', 'bottom');
+
+  const closedUrls = new Set<string>();
+  for (let i = 0; i < 12; i++) {
+    const url = `https://acme.example/job-${i}`;
+    const card = await raw.createCard({
+      idList: i < 6 ? col1.id : col2.id,
+      name: `${7 + i % 3} · Co — Job ${i}`,
+      desc: jobCardDesc({
+        key: `test:co:job-${i}`, company: 'Co', title: `Job ${i}`,
+        url, location: 'Berlin', posted: '', deadline: '', jd: 'Job.', source: 'test',
+      }).desc,
+      pos: 'bottom',
+    });
+    if (i < 11) closedUrls.add(url); // 11 closed, but reply caps at 10 links
+  }
+
+  const anyCardId = (await raw.cards(JOBS_BOARD, { filter: 'open' }))[0]!.id;
+  const ctx = makeCtx(anyCardId);
+  // Wire up checkOpen to close the first 11 cards
+  (ctx.net as { checkOpen: (url: string) => Promise<{ verdict: 'open' | 'closed' | 'unknown'; reason: string }> }).checkOpen =
+    async (url: string) => closedUrls.has(url)
+      ? { verdict: 'closed', reason: 'removed' }
+      : { verdict: 'open', reason: 'live' };
+
+  const handler = HANDLERS.refresh_board!;
+  const result = await handler(ctx, {});
+
+  assert.ok(result.text.includes('11 moved'), `expected 11 moved, got: ${result.text}`);
+  assert.ok(result.uncounted, 'refresh_board is uncounted');
+
+  // Up to 10 card links in result.links
+  const linkCount = result.links?.length ?? 0;
+  assert.ok(linkCount <= 10, `expected at most 10 links, got ${linkCount}`);
+  assert.equal(linkCount, 10, 'exactly 10 links for 11 moved cards');
+});
+
+test('refresh_board in catalogue: verb refresh, stage code, router auto', () => {
+  const spec = CATALOGUE.find((s) => s.id === 'refresh_board');
+  assert.ok(spec, 'refresh_board not in CATALOGUE');
+  assert.deepEqual(spec!.verbs, ['refresh']);
+  assert.equal(spec!.stage, 'code');
+  assert.equal(spec!.router, 'auto');
+  assert.ok(spec!.about.includes('Closed'), `expected mention of Closed: ${spec!.about}`);
+});
+
+test('matchStatic: "/bot refresh" → refresh_board action', () => {
+  const m = matchStatic('/bot refresh', T);
+  assert.equal(m.kind, 'action', JSON.stringify(m));
+  if (m.kind !== 'action') return;
+  assert.equal(m.spec.id, 'refresh_board');
 });
 
 // --- caps ---

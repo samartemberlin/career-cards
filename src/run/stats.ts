@@ -36,6 +36,8 @@ export type RunStats = {
   warnings: string[];
   /** What the compile step read from the cards; null until it ran. */
   reading: CardReading[] | null;
+  /** Refresh counts added after the column write; null when refresh did not run. */
+  refresh: { moved: number; unknown: number; checked: number; left: number } | null;
 };
 
 export function emptyStats(): RunStats {
@@ -65,6 +67,7 @@ export function emptyStats(): RunStats {
     sourceErrors: [],
     warnings: [],
     reading: null,
+    refresh: null,
   };
 }
 

@@ -11,6 +11,7 @@ test('catalogue has exactly the spec rows', () => {
     ['company_research', 'company', 'researcher', 'auto'],
     ['explain_filter', 'why', 'reader', 'auto'],
     ['record_feedback', 'feedback', 'code', 'confirm'],
+    ['refresh_board', 'refresh', 'code', 'auto'],
     ['show_last_run', 'last', 'code', 'auto'],
     ['start_run', 'run', 'code', 'confirm'],
   ]);

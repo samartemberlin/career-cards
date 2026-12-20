@@ -59,6 +59,7 @@ export const CATALOGUE: ActionSpec[] = [
     usage: `feedback <your words, 1 to ${FEEDBACK_MAX} characters>`,
     about: 'your words posted verbatim on the active profile\'s Feedback card.',
   },
+  simple('refresh_board', ['refresh'], 'code', 'moves cards whose posting closed to Closed.'),
   simple('show_last_run', ['last'], 'code', 'a summary of the latest run, with a link.'),
   { ...simple('start_run', ['run'], 'code', 'starts a manual run.'), router: 'confirm' },
 ];
