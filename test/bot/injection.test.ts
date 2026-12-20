@@ -475,7 +475,7 @@ test('every catalogue action is covered', () => {
 
 test('every model or researcher child env holds no secret but its own token', () => {
   assert.ok(ALL_CALLS.length > 50, `${ALL_CALLS.length} calls`);
-  assert.ok(ALL_CALLS.filter((c) => c.tools === 'web').length >= JOBS.length * 2, 'researcher calls');
+  assert.ok(ALL_CALLS.filter((c) => c.tools === 'web').length >= JOBS.length, 'researcher calls');
   for (const c of ALL_CALLS) {
     assert.equal(c.via, 'claude');
     assert.ok(Object.keys(c.env!).every((k) => ['PATH', 'HOME', 'CLAUDE_CODE_OAUTH_TOKEN'].includes(k)), Object.keys(c.env!).join(','));

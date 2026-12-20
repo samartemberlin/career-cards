@@ -71,7 +71,10 @@ test('start_run: the copy for each start result', async () => {
 test('helpText: one line per registered action in catalogue order, then yes/no', () => {
   const registered = CATALOGUE.filter((c) => HANDLERS[c.id]);
   const lines = helpText('/jobs').split('\n');
-  assert.equal(lines.length, registered.length + 1);
-  registered.forEach((c, i) => assert.equal(lines[i], `/jobs ${c.usage} — ${c.about}`));
+  // intro + 4 examples + blank line + "Shortcuts:" header + n commands + yes/no = 8 + n
+  assert.equal(lines.length, 8 + registered.length);
+  assert.equal(lines[0], 'Ask me anything about this job in plain words, for example:');
+  assert.equal(lines[6], 'Shortcuts:');
+  registered.forEach((c, i) => assert.equal(lines[7 + i], `/jobs ${c.usage} — ${c.about}`));
   assert.match(lines.at(-1)!, /^\/jobs yes \/ \/jobs no — /);
 });
