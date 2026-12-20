@@ -8,7 +8,7 @@
 | [Keep deferred jobs for the next run](pending/deferred-first.md) | pending | | |
 | [Profiles cards cleanup](pending/profiles-cleanup.md) | pending | | |
 | [Undo the last bot action on a card](pending/undo.md) | pending | | |
-| [MCP server so Claude Code can use the boards](pending/mcp-for-claude-code.md) | pending | | |
+| [Claude Code uses the boards (Trello MCP)](pending/mcp-for-claude-code.md) | pending | | |
 | [Application help through career-ops](pending/application-help.md) | pending | | |
 | [Replies in seconds](pending/fast-replies.md) | pending | | |
 | [Cancel or retry stuck bot jobs](pending/stuck-job-sweep.md) | pending | | |
