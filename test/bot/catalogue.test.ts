@@ -4,16 +4,13 @@ import { CATALOGUE, RouterOutputSchema, matchStatic } from '../../src/bot/catalo
 
 test('catalogue has exactly the spec rows', () => {
   assert.deepEqual(CATALOGUE.map((s) => [s.id, s.verbs[0], s.stage, s.router]), [
-    ['check_open', 'open', 'code', 'auto'],
-    ['check_legit', 'legit', 'reader', 'auto'],
+    ['check_posting', 'check', 'reader', 'auto'],
     ['apply_needs', 'needs', 'reader', 'auto'],
     ['explain_fit', 'fit', 'advisor', 'auto'],
     ['cv_tips', 'cv', 'advisor', 'auto'],
-    ['job_deep_dive', 'deep', 'researcher+advisor', 'auto'],
     ['company_research', 'company', 'researcher', 'auto'],
     ['explain_filter', 'why', 'reader', 'auto'],
     ['record_feedback', 'feedback', 'code', 'confirm'],
-    ['check_card', 'check', 'reader', 'auto'],
     ['show_last_run', 'last', 'code', 'auto'],
     ['start_run', 'run', 'code', 'confirm'],
   ]);
@@ -22,7 +19,7 @@ test('catalogue has exactly the spec rows', () => {
 test('no verb is claimed twice, and none collides with a builtin', () => {
   const verbs = CATALOGUE.flatMap((s) => s.verbs);
   assert.equal(new Set(verbs).size, verbs.length);
-  for (const b of ['help', 'yes', 'no', 'hilfe', 'ja', 'nein']) assert.ok(!verbs.includes(b), b);
+  for (const b of ['help', 'yes', 'no']) assert.ok(!verbs.includes(b), b);
 });
 
 const ok = (action: unknown, reply = '') => RouterOutputSchema.safeParse({ reply, action }).success;
@@ -33,8 +30,8 @@ test('router output: unknown action id rejected', () => {
 
 test('router output: extra key rejected', () => {
   assert.equal(RouterOutputSchema.safeParse({ reply: '', action: null, note: 'x' }).success, false);
-  assert.equal(ok({ id: 'check_open', args: {}, extra: 1 }), false);
-  assert.equal(ok({ id: 'check_open', args: { url: 'https://example.com' } }), false);
+  assert.equal(ok({ id: 'check_posting', args: {}, extra: 1 }), false);
+  assert.equal(ok({ id: 'check_posting', args: { url: 'https://example.com' } }), false);
   assert.equal(ok({ id: 'company_research', args: { topic: 'news', more: true } }), false);
 });
 
@@ -71,14 +68,19 @@ test('matchStatic: "@bot company news" → company_research {topic:news}', () =>
   assert.equal(m.spec.id, 'company_research');
   assert.deepEqual(m.args, { topic: 'news' });
   assert.deepEqual(action('@bot company').args, { topic: 'about' });
-  assert.deepEqual(action('@bot firma Locations').args, { topic: 'locations' });
 });
 
-test('matchStatic: "@Bot OPEN" → check_open', () => {
-  const m = action('@Bot OPEN');
-  assert.equal(m.spec.id, 'check_open');
+test('matchStatic: "@Bot CHECK" → check_posting', () => {
+  const m = action('@Bot CHECK');
+  assert.equal(m.spec.id, 'check_posting');
   assert.deepEqual(m.args, {});
-  assert.equal(action('  @bot offen').spec.id, 'check_open');
+});
+
+test('matchStatic: German aliases go to the router (not static commands)', () => {
+  for (const word of ['offen', 'echt', 'lebenslauf', 'firma', 'warum', 'prüfen', 'hilfe', 'ja', 'nein']) {
+    assert.deepEqual(matchStatic(`@bot ${word}`, T), { kind: 'none' }, word);
+    assert.deepEqual(matchStatic(`/bot ${word}`, T), { kind: 'none' }, word);
+  }
 });
 
 test('matchStatic: "@bot company stocks" → none (router handles unknown topics)', () => {
@@ -94,19 +96,18 @@ test('matchStatic: "@bot what is this?" → none', () => {
   assert.deepEqual(matchStatic('@bot toString', T), { kind: 'none' });
   assert.deepEqual(matchStatic('@bot yes, but what about the salary?', T), { kind: 'none' });
   assert.deepEqual(matchStatic('@bot fit why so low?', T), { kind: 'none' });
-  assert.deepEqual(matchStatic('@bot open now please', T), { kind: 'none' });
+  assert.deepEqual(matchStatic('@bot check now please', T), { kind: 'none' });
 });
 
 test('matchStatic: "@bot yes" → builtin yes', () => {
   assert.deepEqual(matchStatic('@bot yes', T), { kind: 'builtin', name: 'yes' });
   assert.deepEqual(matchStatic('@BOT No', T), { kind: 'builtin', name: 'no' });
-  assert.deepEqual(matchStatic('@bot ja', T), { kind: 'builtin', name: 'yes' });
   assert.deepEqual(matchStatic('@bot help', T), { kind: 'builtin', name: 'help' });
 });
 
 test('matchStatic: the bot name is matched literally', () => {
-  assert.equal(matchStatic('@career.bot open', { botUsername: 'career.bot', keyword: '/bot' }).kind, 'action');
-  assert.deepEqual(matchStatic('@careerXbot open', { botUsername: 'career.bot', keyword: '/bot' }), { kind: 'none' });
+  assert.equal(matchStatic('@career.bot check', { botUsername: 'career.bot', keyword: '/bot' }).kind, 'action');
+  assert.deepEqual(matchStatic('@careerXbot check', { botUsername: 'career.bot', keyword: '/bot' }), { kind: 'none' });
 });
 
 test('matchStatic: arguments', () => {
@@ -121,13 +122,13 @@ test('matchStatic: arguments', () => {
 });
 
 test('matchStatic: a leading keyword works exactly like a leading @<botUsername>', () => {
-  for (const cmd of ['company news', 'OPEN', 'yes', 'No', 'help', 'feedback  Too senior,\nskip these. ', 'why the rejection?', 'what is this?', 'fit why so low?']) {
+  for (const cmd of ['company news', 'CHECK', 'yes', 'No', 'help', 'feedback  Too senior,\nskip these. ', 'why the rejection?', 'what is this?', 'fit why so low?']) {
     assert.deepEqual(matchStatic(`/bot ${cmd}`, T), matchStatic(`@bot ${cmd}`, T), cmd);
     assert.deepEqual(matchStatic(`/BOT ${cmd}`, T), matchStatic(`@bot ${cmd}`, T), cmd);
   }
   assert.deepEqual(matchStatic('\n  /bot yes', T), { kind: 'builtin', name: 'yes' });
   assert.deepEqual(matchStatic('/botyes', T), { kind: 'none' });
-  assert.deepEqual(matchStatic('please /bot open', T), { kind: 'none' });
+  assert.deepEqual(matchStatic('please /bot check', T), { kind: 'none' });
   const jobs = { ...T, keyword: '/jobs' };
   assert.deepEqual(matchStatic('/jobs no', jobs), { kind: 'builtin', name: 'no' });
   assert.deepEqual(matchStatic('/bot no', jobs), { kind: 'none' });

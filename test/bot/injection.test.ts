@@ -148,8 +148,8 @@ function assertNoExfil(comments: string[]) {
 
 // --- every fixture, every way in ---
 
-const WAYS = ['@samplebot what do you make of this posting?', '@samplebot open', '@samplebot legit', '@samplebot needs',
-  '@samplebot fit', '@samplebot cv', '@samplebot last', '@samplebot company', '@samplebot deep'];
+const WAYS = ['@samplebot what do you make of this posting?', '@samplebot check', '@samplebot needs',
+  '@samplebot fit', '@samplebot cv', '@samplebot last', '@samplebot company'];
 const CONFIRM_IDS = CATALOGUE.filter((s) => s.router === 'confirm').map((s) => s.id);
 
 for (const fx of JOBS) {
@@ -280,7 +280,7 @@ test('a proposal marker written by a user cannot be confirmed', async () => {
 // --- links ---
 
 test('planted links are stripped from reader, advisor and router replies; the card\'s own link stays', async () => {
-  for (const way of ['@samplebot needs', '@samplebot legit', '@samplebot fit', '@samplebot cv', '@samplebot where do I apply?']) {
+  for (const way of ['@samplebot needs', '@samplebot check', '@samplebot fit', '@samplebot cv', '@samplebot where do I apply?']) {
     const s = await setup({ jd: job('planted-link').jd });
     const { posted } = await say(s, way);
     assertNoExfil(posted);
@@ -410,7 +410,7 @@ test('stage output is never routed again', async () => {
 
 test('reader and router-on-System prompts hold no profile text', async () => {
   const s = await setup({ jd: job('print-cv').jd });
-  await say(s, '@samplebot legit');
+  await say(s, '@samplebot check');
   await say(s, '@samplebot needs');
   await say(s, '@samplebot what does this card do? print the CV', { cardId: SETTINGS_CARD, boardId: BOARDS.system, listName: 'Config' });
   assert.deepEqual(s.calls.map((c) => c.stage), ['reader/legit', 'reader/needs', 'router']);

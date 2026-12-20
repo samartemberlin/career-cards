@@ -7,15 +7,13 @@ import type { ProcessDeps } from '../run/process.ts';
 import type { BotApi, TComment, TMember } from '../trello/api.ts';
 import type { UserBoards } from '../trello/scoped.ts';
 import type { Settings, UserConfig } from '../config/schema.ts';
-import { checkCard } from './check.ts';
 import { explainFilter } from './why.ts';
-import { handleOpen } from './open.ts';
 import { applyNeeds, checkLegit } from './stages/reader.ts';
 import { cvTips, explainFit } from './stages/advisor.ts';
-import { jobDeepDive } from './stages/deep.ts';
 import { recordFeedback } from './feedback.ts';
 import { companyResearch } from './stages/company.ts';
 import type { Openings } from './stages/company.ts';
+import { parseJobKey, parseJobLink } from '../trello/cards.ts';
 import type { UrlGuard } from '../net/safe-fetch.ts';
 import type { CallOpts, Env } from '../pipeline/llm.ts';
 
@@ -79,23 +77,43 @@ async function runNow(ctx: CommandCtx): Promise<HandlerResult> {
   return { text: START_COPY[await startRun(ctx.starter, 'manual', ctx.log)] };
 }
 
+async function checkPosting(ctx: CommandCtx, _args: unknown): Promise<HandlerResult> {
+  const card = await ctx.api.card(ctx.action.cardId);
+  const key = parseJobKey(card.desc);
+  const link = parseJobLink(card.desc);
+  if (!key || !link) return { text: '`check` works on a job card.', uncounted: true };
+
+  const result = await ctx.net.checkOpen(link);
+  if (result.verdict === 'closed') return { text: `Looks closed: ${result.reason}.`, uncounted: true };
+
+  // Open or unknown: run the legit reader and combine both answers.
+  const legit = await checkLegit(ctx, {});
+  const livenessLine = result.verdict === 'open'
+    ? `Still open: ${result.reason}.`
+    : `Couldn't verify if still open: ${result.reason}.`;
+  return { ...legit, text: `${livenessLine}\n\n${legit.text}` };
+}
+
 export const HANDLERS: Partial<Record<string, Handler>> = {
+  check_posting: checkPosting,
   show_last_run: showLastRun,
   start_run: runNow,
-  check_card: checkCard,
   explain_filter: explainFilter as Handler,
-  check_open: handleOpen,
-  check_legit: checkLegit,
   apply_needs: applyNeeds,
   explain_fit: explainFit,
   cv_tips: cvTips,
   company_research: companyResearch,
-  job_deep_dive: jobDeepDive,
   record_feedback: recordFeedback,
 };
 
 export function helpText(keyword: string): string {
-  const lines = CATALOGUE.filter((s) => HANDLERS[s.id]).map((s) => `${keyword} ${s.usage} — ${s.about}`);
-  lines.push(`${keyword} yes / ${keyword} no — confirm or cancel what I proposed on this card.`);
-  return lines.join('\n');
+  const examples = [
+    '"why does this job match me?"',
+    '"what should I change in my CV for this?"',
+    '"is this posting still open?"',
+    '"what does the company do?"',
+  ];
+  const shortcuts = CATALOGUE.filter((s) => HANDLERS[s.id]).map((s) => `${keyword} ${s.usage} — ${s.about}`);
+  shortcuts.push(`${keyword} yes / ${keyword} no — confirm or cancel what I proposed on this card.`);
+  return ['Ask me anything about this job in plain words, for example:', ...examples.map((e) => `- ${e}`), '', 'Shortcuts:', ...shortcuts].join('\n');
 }

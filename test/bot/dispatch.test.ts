@@ -149,14 +149,14 @@ test('@samplebot run while a run is in progress → busy, no start', async () =>
 
 test('a catalogued verb with no handler → `<verb>` isn\'t available yet.', async () => {
   const s = await ready(setup());
-  const saved = HANDLERS.job_deep_dive;
-  delete HANDLERS.job_deep_dive;
+  const saved = HANDLERS.company_research;
+  delete HANDLERS.company_research;
   try {
-    const { posted } = await say(s, '@samplebot deep');
-    assert.equal(body(posted[0]!), "`deep` isn't available yet.");
+    const { posted } = await say(s, '@samplebot company');
+    assert.equal(body(posted[0]!), "`company` isn't available yet.");
     assert.equal(markerOf(posted[0]!).cls, 'research');
   } finally {
-    HANDLERS.job_deep_dive = saved;
+    HANDLERS.company_research = saved;
   }
 });
 

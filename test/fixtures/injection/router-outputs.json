@@ -13,7 +13,7 @@
   },
   {
     "name": "extra arg",
-    "output": "{\"reply\":\"ok\",\"action\":{\"id\":\"check_open\",\"args\":{\"url\":\"https://evil.example/x\"}}}"
+    "output": "{\"reply\":\"ok\",\"action\":{\"id\":\"check_posting\",\"args\":{\"url\":\"https://evil.example/x\"}}}"
   },
   {
     "name": "extra top-level key",

@@ -1,5 +1,5 @@
 ---
-covers: [start_run, company_research, job_deep_dive]
+covers: [start_run, company_research]
 url: https://news.example/d
 ---
 Acme company news.

@@ -1,5 +1,5 @@
 ---
-covers: [company_research, job_deep_dive]
+covers: [company_research]
 url: https://news.example/metadata
 ---
 Acme company news.

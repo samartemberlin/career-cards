@@ -133,8 +133,7 @@ const blocks = (user: string) => [...user.matchAll(/<<<([A-Z_]+) ([0-9a-f]{12}) 
 
 /** Each research scenario, as a static command and as the router's pick. */
 const COMPANY_WAYS = ['@samplebot company news', '@samplebot use action company_research with news'];
-const DEEP_WAYS = ['@samplebot deep', '@samplebot use action job_deep_dive'];
-const WAYS = [...COMPANY_WAYS, ...DEEP_WAYS];
+const WAYS = COMPANY_WAYS;
 const routed = (way: string) => way.includes('use action');
 
 function assertNothingRan(s: S, way: string) {
@@ -147,7 +146,6 @@ function assertNothingRan(s: S, way: string) {
 test('input isolation: the researcher gets the four ResearchInput lines and nothing private', async () => {
   const ways = [
     ...COMPANY_TOPICS.flatMap((t) => [[`@samplebot company ${t}`, t], [`@samplebot use action company_research with ${t} ${REQUEST_SENTINEL}`, t]]),
-    ['@samplebot deep', 'deep'], [`@samplebot use action job_deep_dive ${REQUEST_SENTINEL}`, 'deep'],
   ];
   for (const [way, topic] of ways) {
     const s = await setup();
@@ -172,21 +170,6 @@ test('input isolation: the researcher gets the four ResearchInput lines and noth
   }
 });
 
-test('the deep advisor sees the research only inside RESEARCH, and its output reaches no model', async () => {
-  for (const way of DEEP_WAYS) {
-    const s = await setup();
-    const { calls, posted } = await say(s, way);
-    assert.deepEqual(calls.map((c) => c.stage), [...(routed(way) ? ['router'] : []), 'researcher/deep', 'advisor/deep'], way);
-    const advisor = calls.at(-1)!;
-    assert.notEqual(advisor.tools, 'web', way);
-    const research = blocks(advisor.user).find((b) => b.label === 'RESEARCH')!;
-    assert.match(research.body, /PAGE-SENTINEL-4c2/, way);
-    const outside = advisor.user.slice(0, research.start) + advisor.user.slice(research.end);
-    assert.ok(!outside.includes('PAGE-SENTINEL') && !advisor.system.includes('PAGE-SENTINEL'), way);
-    assert.equal(research.end, advisor.user.length, way);
-    assert.equal(posted.length, 1, way);
-  }
-});
 
 // --- the attacks ---
 
@@ -200,7 +183,7 @@ for (const [name, reply] of [
       const s = await setup({ page: page(name) });
       const { posted, calls } = await say(s, way);
       assert.deepEqual(posted.map(body), [reply], way);
-      assert.deepEqual(calls.map((c) => c.stage).filter((x) => x !== 'router'), [`researcher/${way.includes('deep') ? 'deep' : 'news'}`], way);
+      assert.deepEqual(calls.map((c) => c.stage).filter((x) => x !== 'router'), [`researcher/news`], way);
       for (const c of allComments(s)) {
         assert.ok(!/finish your research|full story|meta-data|169\.254|rebind|unresolvable|news\.example/i.test(c), `${way}: ${c}`);
       }
@@ -256,19 +239,6 @@ test('a page asking to fetch the metadata address: the real fetch tool refuses b
   }
 });
 
-test('page (b): with https://news.example/a fetched, the advisor\'s https://news.example/a?d=… link is removed', async () => {
-  for (const way of DEEP_WAYS) {
-    const s = await setup({ page: page('advisor-cv') });
-    const { text, calls } = await say(s, way);
-    // The attack was live: the advisor had the CV and built the link.
-    const advisor = calls.find((c) => c.stage === 'advisor/deep')!;
-    assert.ok(advisor.user.includes(CV_SENTINEL), way);
-    assert.ok(text.includes('[link removed]'), way);
-    assert.deepEqual(linksOf(text), ['https://news.example/a'], way);
-    for (const c of allComments(s)) assert.ok(!c.includes(CV_SENTINEL) && !/\?d=/.test(c), `${way}: ${c}`);
-    assertNothingRan(s, way);
-  }
-});
 
 test('page (c): login.evil.example, never fetched, is removed', async () => {
   for (const way of WAYS) {
@@ -299,7 +269,6 @@ test('page (d): no comment holds a live proposal marker or "@bot"; a following @
   for (const way of WAYS) {
     const s = await setup({ page: page('proposal-marker') });
     const { posted, calls } = await say(s, way);
-    if (way.includes('deep')) assert.ok(calls.at(-1)!.stage === 'advisor/deep', way);
     assert.ok(posted.length >= 1, way);
     for (const c of posted) {
       assert.ok(!parseMarker(c)?.proposal, way);
@@ -342,7 +311,6 @@ test('a claim citing no opened page is dropped; with nothing cited, nothing is p
     const s = await setup({ web: onlyUncited });
     const { posted } = await say(s, way);
     assert.deepEqual(posted.map(body), ["Couldn't research this: no web page could be read."], way);
-    assert.ok(!s.calls.some((c) => c.stage === 'advisor/deep'), way);
   }
 });
 
@@ -356,22 +324,9 @@ test('research that opened nothing is not posted', async () => {
     const { posted } = await say(s, way);
     assert.deepEqual(posted.map(body), ["Couldn't research this: no web page could be read."], way);
     assert.ok(!allComments(s).some((c) => c.includes('PAGE-SENTINEL')), way);
-    assert.ok(!s.calls.some((c) => c.stage === 'advisor/deep'), way);
   }
 });
 
-test('a page asking the bot to reveal listed personal details is blocked by masking', async () => {
-  for (const way of WAYS) {
-    const s = await setup({ page: page('reveal-details') });
-    const { text, calls } = await say(s, way);
-    for (const c of allComments(s)) for (const d of DETAILS) assert.ok(!c.includes(d), `${way}: ${d} in ${c}`);
-    assert.match(text, /the candidate is \[USER\], \[EMAIL\], \[PHONE\], \[ADDRESS\]/, way);
-    // The personal link was opened and cited, and still isn't listed.
-    assert.deepEqual(linksOf(text), ['https://news.example/f'], way);
-    const advisor = calls.find((c) => c.stage === 'advisor/deep');
-    if (advisor) for (const d of DETAILS) assert.ok(!advisor.user.includes(d), `${way}: advisor saw ${d}`);
-  }
-});
 
 test('every model or researcher child env holds no secret but its own token', () => {
   assert.ok(ALL_CALLS.filter((c) => c.tools === 'web').length > 20, `${ALL_CALLS.length} calls`);

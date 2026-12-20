@@ -1,20 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTrelloClient } from '../../src/trello/client.ts';
-import { scopeUserBoards } from '../../src/trello/scoped.ts';
-import type { UserBoards } from '../../src/trello/scoped.ts';
-import { FakeTrello } from '../support/fake-trello.ts';
-import type { CommandCtx } from '../../src/bot/handlers.ts';
-import { apiLiveness, checkOpen, handleOpen } from '../../src/bot/open.ts';
+import { apiLiveness, checkOpen } from '../../src/bot/open.ts';
 import type { SafeResponse } from '../../src/net/safe-fetch.ts';
 
 const FIXTURE = new URL('../fixtures/liveness-fake/api.mjs', import.meta.url).pathname;
-const JOBS_BOARD = 'fa4e00000000000000000005';
-const BOARDS: UserBoards = {
-  jobs: JOBS_BOARD,
-  profiles: 'fa4e0000000000000000000c',
-  system: 'fa4e0000000000000000000d',
-};
 const ENV = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' };
 
 // --- apiLiveness ---
@@ -117,52 +106,3 @@ test('checkOpen: blocked address → unknown, neither api nor fetch called', asy
   assert.equal(fetchCalled, false, 'fetch must not be called for private address');
 });
 
-// --- check_open handler (handleOpen) ---
-
-function setupCtx(cardDesc: string, cardName: string, checkOpenFn?: (url: string) => Promise<{ verdict: 'open' | 'closed' | 'unknown'; reason: string }>) {
-  const fake = new FakeTrello();
-  const raw = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
-  const ctx = {
-    api: scopeUserBoards(raw, BOARDS),
-    boards: BOARDS,
-    me: { id: 'bot1', username: 'samplebot' },
-    settings: {
-      timezone: 'UTC', providers: ['gemini'], scoring_cap: 150,
-      linkedin: false, allowed_members: [],
-      caps: { model_per_day: 30, model_per_card_per_day: 8, research_per_day: 10, static_per_day: 100 },
-    },
-    action: { id: 'act1', idMemberCreator: 'u1', text: '', cardId: 'placeholder', boardId: JOBS_BOARD, date: new Date().toISOString() },
-    now: new Date('2026-11-12T12:00:00Z'),
-    config: async () => ({ settings: {} } as never),
-    starter: { isRunning: async () => false, start: async () => {} },
-    net: {
-      fetchJd: async () => null,
-      checkOpen: checkOpenFn ?? (async () => ({ verdict: 'open' as const, reason: 'live' })),
-    },
-    log: () => {},
-  } as unknown as CommandCtx;
-  return { fake, raw, ctx };
-}
-
-test('open on a non-job card (no key) → the job-card hint', async () => {
-  const { fake, raw, ctx } = setupCtx('No key here', 'Some card');
-  const list = await raw.createList(JOBS_BOARD, 'Nov 12 · 01:00', 'bottom');
-  const card = await raw.createCard({ idList: list.id, name: 'Some card', desc: 'No key here', pos: 'bottom' });
-  (ctx.action as { cardId: string }).cardId = card.id;
-  const result = await handleOpen(ctx, {});
-  assert.ok(result.text.includes('`open` works on a job card'), `unexpected: ${result.text}`);
-});
-
-test('open on a non-job card (key but no link) → the job-card hint', async () => {
-  const { fake, raw, ctx } = setupCtx('Some text.\n\n---\ncareer-cards-key: test:co:1', 'Co — Role');
-  const list = await raw.createList(JOBS_BOARD, 'Nov 12 · 01:00', 'bottom');
-  const card = await raw.createCard({
-    idList: list.id,
-    name: 'Co — Role',
-    desc: 'Some text.\n\n---\ncareer-cards-key: test:co:1',
-    pos: 'bottom',
-  });
-  (ctx.action as { cardId: string }).cardId = card.id;
-  const result = await handleOpen(ctx, {});
-  assert.ok(result.text.includes('`open` works on a job card'), `unexpected: ${result.text}`);
-});
