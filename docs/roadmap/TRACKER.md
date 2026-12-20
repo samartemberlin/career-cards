@@ -3,6 +3,7 @@
 | Task | Status | Branch | PR |
 |------|--------|--------|----|
 | [Bot actions: tune the search from Trello](pending/bot-actions.md) | pending | | |
+| [Interesting label on cards that entered To apply](pending/interesting-label.md) | pending | | |
 | [Hide the reply marker line](pending/hide-reply-marker.md) | pending | | |
 | [One Config board instead of Profiles and System](pending/config-board.md) | pending | | |
 | [Keep deferred jobs for the next run](pending/deferred-first.md) | pending | | |
