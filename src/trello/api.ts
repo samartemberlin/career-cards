@@ -143,7 +143,7 @@ export interface TrelloApi {
   createChecklist(cardId: string, name: string): Promise<TChecklist>;
   addCheckItem(checklistId: string, name: string, checked?: boolean): Promise<TCheckItem>;
   /** GET /cards/{id}/actions?filter=commentCard&limit=50&memberCreator=true — newest first */
-  cardComments(cardId: string, o?: { limit?: number }): Promise<TComment[]>;
+  cardComments(cardId: string, o?: { limit?: number; pageSize?: number }): Promise<TComment[]>;
   /** GET /cards/{id}/actions?filter=updateCard:closed&limit=1 — the newest archive or unarchive, if any */
   cardCloseActions(cardId: string): Promise<TCloseAction[]>;
   /** GET /boards/{id}/actions?filter=commentCard&since=...&limit=1000 — newest first */

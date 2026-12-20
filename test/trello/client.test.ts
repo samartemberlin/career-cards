@@ -499,6 +499,54 @@ test('cardComments sends filter=commentCard and limit=50', async () => {
   assert.equal(url.searchParams.get('memberCreator'), 'true');
 });
 
+test('cardComments pageSize option controls the per-page limit', async () => {
+  const clock = makeClock();
+  const { fetchImpl, calls } = makeFetch([okJson([])]);
+  const api = createTrelloClient({ key: 'k', token: 't', fetchImpl, sleep: clock.sleep, now: clock.now });
+  await api.cardComments('c1', { pageSize: 1000 });
+  const url = calls[0]![0];
+  assert.equal(url.searchParams.get('limit'), '1000');
+});
+
+test('cardComments cursor: second page uses before=<oldest id of first page>, stops at hard cap', async () => {
+  const clock = makeClock();
+  // Build 50 comment actions for page 1 (IDs a001..a050, Trello returns newest-first).
+  const makeAction = (id: string) => ({
+    id, idMemberCreator: 'u1', date: '2026-11-17T01:00:00.000Z', type: 'commentCard',
+    memberCreator: { username: 'alice' },
+    data: { text: `comment ${id}`, card: { id: 'c1' }, board: { id: 'b1' } },
+  });
+  const page1 = Array.from({ length: 50 }, (_, i) => makeAction(`a${String(50 - i).padStart(3, '0')}`));
+  const page2 = [makeAction('b001'), makeAction('b002')];
+  const { fetchImpl, calls } = makeFetch([okJson(page1), okJson(page2)]);
+  const api = createTrelloClient({ key: 'k', token: 't', fetchImpl, sleep: clock.sleep, now: clock.now });
+  const result = await api.cardComments('c1');
+  // Two pages fetched.
+  assert.equal(calls.length, 2);
+  // Second request uses before=<oldest id from page 1> = a001.
+  assert.equal(calls[1]![0].searchParams.get('before'), 'a001');
+  // Results are newest-first: page1 entries first, then page2.
+  assert.equal(result.length, 52);
+  assert.equal(result[0]!.id, 'a050');
+  assert.equal(result[50]!.id, 'b001');
+});
+
+test('cardComments stops at the hard cap', async () => {
+  const clock = makeClock();
+  // Return 50 items per page; with hard cap 50, only one page should be fetched.
+  const makeAction = (id: string) => ({
+    id, idMemberCreator: 'u1', date: '2026-11-17T01:00:00.000Z', type: 'commentCard',
+    memberCreator: { username: 'alice' },
+    data: { text: `comment ${id}`, card: { id: 'c1' }, board: { id: 'b1' } },
+  });
+  const page1 = Array.from({ length: 50 }, (_, i) => makeAction(`a${String(50 - i).padStart(3, '0')}`));
+  const { fetchImpl, calls } = makeFetch([okJson(page1)]);
+  const api = createTrelloClient({ key: 'k', token: 't', fetchImpl, sleep: clock.sleep, now: clock.now });
+  const result = await api.cardComments('c1', { limit: 50 });
+  assert.equal(calls.length, 1, 'only one page at hard cap');
+  assert.equal(result.length, 50);
+});
+
 test('cardCloseActions asks for the newest archive or unarchive and flattens it', async () => {
   const clock = makeClock();
   const action = {

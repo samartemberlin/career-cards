@@ -8,9 +8,9 @@ import { compileUser } from '../run/profiles.ts';
 import { RUNS_LIST, parseStatusCard, topRules } from '../run/status.ts';
 import { evidenceOf, ruleId } from '../run/stats.ts';
 import type { TCard, TCloseAction, TComment } from '../trello/api.ts';
-import { isRunColumnName, isRunSummaryTitle, runColumnName } from '../trello/cards.ts';
+import { isRunColumnName, isRunSummaryTitle } from '../trello/cards.ts';
 import { CANCEL_MARKER, HIDE_MARKER, RESTORE_MARKER, hiddenByRefilter, markedHidden } from '../trello/refilter-marker.ts';
-import { isGuardError } from '../trello/scoped.ts';
+import { ImmutableCardError, isGuardError } from '../trello/scoped.ts';
 import { proposal } from './confirm.ts';
 import { parseJobCard } from './context.ts';
 import type { CommandCtx, HandlerResult } from './handlers.ts';
@@ -22,6 +22,8 @@ export type RefilterPlan = { hide: { card: TCard; reason: string }[]; restore: T
 
 /** Stops starting writes this long after compile and planning finish, inside the comment's 5-minute timeout. */
 export const APPLY_BUDGET_MS = 180_000;
+/** Stops planning columns after this long; the confirmed run then applies only what was planned. */
+export const PLAN_BUDGET_MS = 120_000;
 const EXAMPLES = 3;
 const EVIDENCE_MAX = 120;
 
@@ -136,7 +138,7 @@ async function columnPlan(ctx: CommandCtx, col: Column, filter: (job: Job) => st
     // Only an open card the filter rejects or an archived one it accepts can change: the rest need no read.
     const rejected = filter(jobOf(c)!) !== null;
     if (c.closed === rejected) continue;
-    const own = await ctx.api.cardComments(c.id);
+    const own = await ctx.api.cardComments(c.id, { pageSize: 1000 });
     comments.set(c.id, own);
     if (c.closed && markedHidden(own, ctx.me.id)) closes.set(c.id, await ctx.api.cardCloseActions(c.id));
   }
@@ -159,12 +161,20 @@ async function applyPlan(ctx: CommandCtx, p: RefilterPlan, deadline: number) {
   const r = { hidden: 0, restored: 0, failed: 0, left: 0 };
   const steps: [string, () => Promise<unknown>][] = [
     ...p.hide.map(({ card, reason }): [string, () => Promise<unknown>] => [card.id, async () => {
+      // Re-read just before writing: skip if the card was moved or user-archived since the plan.
+      const fresh = await ctx.api.card(card.id);
+      if (fresh.closed || fresh.idList !== card.idList) return;
       await ctx.api.comment(card.id, hideMarker(reason));
       try {
         await ctx.api.archiveCard(card.id);
       } catch (e) {
         // The marker must not outlive a failed archive: a later archive by the user would read as the bot's.
-        if (!isGuardError(e)) await ctx.api.comment(card.id, CANCEL_MARKER).catch((c) => ctx.log(`refilter ${card.id} cancel failed: ${message(c)}`));
+        if (!isGuardError(e)) {
+          // Re-read: if the card is now closed, the archive succeeded despite the error; count it as hidden.
+          const after = await ctx.api.card(card.id).catch(() => null);
+          if (after?.closed) { r.hidden++; return; }
+          await ctx.api.comment(card.id, CANCEL_MARKER).catch((c) => ctx.log(`refilter ${card.id} cancel failed: ${message(c)}`));
+        }
         throw e;
       }
       r.hidden++;
@@ -180,7 +190,8 @@ async function applyPlan(ctx: CommandCtx, p: RefilterPlan, deadline: number) {
     try {
       await step();
     } catch (e) {
-      if (isGuardError(e)) {
+      // ImmutableCardError on one card: skip it rather than stopping the whole command.
+      if (isGuardError(e) && !(e instanceof ImmutableCardError)) {
         ctx.log(`refilter stopped by the guard at ${id}: hid ${r.hidden}, restored ${r.restored}, failed ${r.failed}`);
         throw e;
       }
@@ -217,24 +228,39 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   const columns = await findColumns(ctx);
   if (columns.length === 0) return { text: NO_COLUMNS };
 
-  const plans = await Promise.all(columns.map((col) => columnPlan(ctx, col, filter)));
+  // Plan columns sequentially so a slow column doesn't block others and the budget can cut the loop.
+  const planDeadline = Date.now() + PLAN_BUDGET_MS;
+  const plans: RefilterPlan[] = [];
+  for (const col of columns) {
+    if (Date.now() >= planDeadline || ctx.signal.aborted) break;
+    plans.push(await columnPlan(ctx, col, filter));
+  }
+  const columnsSkipped = columns.length - plans.length;
   const merged = mergePlans(plans);
 
   // Budget starts after compile and planning, before writes.
   const deadline = Date.now() + APPLY_BUDGET_MS;
 
+  const partialNote = columnsSkipped > 0
+    ? `\n${columnsSkipped} ${columnsSkipped === 1 ? 'column' : 'columns'} not yet planned; run \`refilter\` again.`
+    : '';
+
   if (!ctx.confirmed) {
-    if (!merged.hide.length && !merged.restore.length) return { text: NOTHING };
-    const colLabel = columns.length === 1 ? columns[0]!.name : `${columns.length} run columns`;
+    if (!merged.hide.length && !merged.restore.length) return { text: `${NOTHING}${partialNote}` };
+    const coveredCount = plans.length;
+    const allCovered = coveredCount === columns.length;
+    const colLabel = allCovered
+      ? (coveredCount === 1 ? columns[0]!.name : `${coveredCount} run columns`)
+      : `${coveredCount} of ${columns.length} run columns`;
     return {
-      text: `Re-filter ${colLabel} with your current Profiles board:\n${planText(merged)}`,
+      text: `Re-filter ${colLabel} with your current Profiles board:\n${planText(merged)}${partialNote}`,
       proposal: proposal({ id: 'refilter_column', args: {} }, ctx.now),
     };
   }
 
   // The Profiles board or the columns may have changed since the proposal, so this plan, not the proposed one, runs.
-  const alreadyMsg = columns.length === 1 ? 'The column already matches your Profiles board.' : 'The columns already match your Profiles board.';
-  if (!merged.hide.length && !merged.restore.length) return { text: `${NOTHING} ${alreadyMsg}` };
+  const alreadyMsg = plans.length === 1 ? 'The column already matches your Profiles board.' : 'The columns already match your Profiles board.';
+  if (!merged.hide.length && !merged.restore.length) return { text: `${NOTHING} ${alreadyMsg}${partialNote}` };
   const r = { hidden: 0, restored: 0, failed: 0, left: 0 };
   for (const plan of plans) {
     const pr = await applyPlan(ctx, plan, deadline);
@@ -247,6 +273,7 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   const lines = [`Hid ${r.hidden} · restored ${r.restored} · unchanged ${merged.unchanged}.`];
   if (r.failed) lines.push(`${r.failed} failed; the service log has details.`);
   if (r.left) lines.push(`${r.left} left undone (time limit); run \`refilter\` again for them.`);
+  if (columnsSkipped > 0) lines.push(`${columnsSkipped} ${columnsSkipped === 1 ? 'column' : 'columns'} not yet planned; run \`refilter\` again.`);
   return { text: lines.join('\n') };
 }
 

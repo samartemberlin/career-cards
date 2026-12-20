@@ -55,9 +55,8 @@ test('router output: argument sets are closed', () => {
   assert.equal(ok({ id: 'record_feedback', args: { text: 'x'.repeat(2001) } }), false);
   assert.equal(ok({ id: 'record_feedback', args: { text: '' } }), false);
   assert.equal(ok({ id: 'refilter_column', args: {} }), true);
-  assert.equal(ok({ id: 'refilter_column', args: { list: 'fa4e00000000000000000005' } }), true);
-  assert.equal(ok({ id: 'refilter_column', args: { list: 'Applied' } }), false);
-  assert.equal(ok({ id: 'refilter_column', args: { list: 'fa4e00000000000000000005', board: 'x' } }), false);
+  assert.equal(ok({ id: 'refilter_column', args: { list: 'fa4e00000000000000000005' } }), false, 'list is no longer in schema');
+  assert.equal(ok({ id: 'refilter_column', args: { text: 'something' } }), false, 'extra key rejected');
 });
 
 const T = { botUsername: 'bot', keyword: '/bot' };

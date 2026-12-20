@@ -329,7 +329,7 @@ export function createTrelloClient(o: {
 
     async cardComments(cardId, o) {
       // Paginate using `before=<action id>` (oldest id on previous page) until done or hard cap.
-      const pageSize = 50;
+      const pageSize = o?.pageSize ?? 50;
       const hard = o?.limit ?? 1000;
       const all: z.infer<typeof TCommentActionSchema>[] = [];
       let before: string | undefined;

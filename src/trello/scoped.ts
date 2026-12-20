@@ -119,8 +119,7 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
     cards: async (boardId, opts) => { assertBoard(boardId); return api.cards(boardId, opts); },
     allCards: async (boardId) => { assertBoard(boardId); return api.allCards(boardId); },
     listCards: async (listId) => {
-      const l = await verifyList(listId);
-      assertBoard(l.idBoard);
+      await verifyList(listId);
       return api.listCards(listId);
     },
     labels: async (boardId) => { assertBoard(boardId); return api.labels(boardId); },

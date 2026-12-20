@@ -65,11 +65,10 @@ export const CATALOGUE: ActionSpec[] = [
   { ...simple('start_run', ['run'], 'code', 'starts a manual run.'), router: 'confirm' },
   {
     id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'confirm', dryRun: true,
-    // `list` is written by the handler into its own proposal, so `yes` acts on the column it showed; never from the user.
-    args: z.object({ list: z.string().regex(/^[0-9a-f]{24}$/).optional() }).strict(),
+    args: z.object({}).strict(),
     textArgs: (rest) => (rest ? { text: rest } : {}),
     usage: 'refilter',
-    about: "on a run's status card or ℹ️ Run card: your current Profiles board applied to that run's column. Shows what it would hide and bring back, and does it on yes.",
+    about: "re-applies your current Profiles to every run column: hides cards that no longer match, brings back ones it hid that match again.",
   },
 ];
 

@@ -46,6 +46,7 @@ columns narrowed (or widened again) without a new scan, and without losing anyth
 - **Overlap:** the command refuses while a run is active or its state is unknown, by the check `run` uses
   (`RunStarter.isRunning`: the platform's active job run, or locally the child and the run lock in `src/run/lock.ts`).
 - **Cost:** one profile compile (one attempt, as in `/bot check`), counted as a model request. No scoring calls.
+- **Comment cap:** `cardComments` reads at most 1000 comments per card (the hard cap in `client.ts`). A card with more than 1000 comments where the hide marker is below that cut-off is left as-is.
 
 ## Decisions for the owner
 

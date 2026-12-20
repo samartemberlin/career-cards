@@ -5,7 +5,7 @@ import { ImmutableCardError, scopeUserBoards } from '../../src/trello/scoped.ts'
 import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { TCard, TCloseAction, TComment, TMember } from '../../src/trello/api.ts';
 import type { CommandCtx } from '../../src/bot/handlers.ts';
-import { APPLY_BUDGET_MS, hideMarker, planRefilter, planText, refilterColumn } from '../../src/bot/refilter.ts';
+import { APPLY_BUDGET_MS, PLAN_BUDGET_MS, hideMarker, planRefilter, planText, refilterColumn } from '../../src/bot/refilter.ts';
 import { CANCEL_MARKER, HIDE_MARKER, RESTORE_MARKER } from '../../src/trello/refilter-marker.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { UserConfig } from '../../src/config/schema.ts';
@@ -334,9 +334,9 @@ test('budget hit partway through: partial result with re-run hint; second run fi
     const r = await s.run({ confirmed: true });
     assert.match(r.text, /left undone \(time limit\)/);
     assert.match(r.text, /run `refilter` again for them/);
-    // At least one was hidden; at least one was not.
-    const hiddenCount = [s.munich, munich2, munich3].filter(async (c) => (await s.raw.card(c.id)).closed);
-    assert.ok((await s.closed(s.munich)) || (await s.closed(munich2)) || (await s.closed(munich3)));
+    // First card in plan order was hidden; the remaining two were cut by the budget.
+    assert.equal(await s.closed(s.munich), true);
+    assert.match(r.text, /2 left/);
   } finally {
     Date.now = realDateNow;
     (s.api as unknown as Record<string, unknown>).archiveCard = realArchive;
@@ -399,4 +399,96 @@ test('hideMarker: one line, the evidence clipped and escaped', () => {
   const m = hideMarker(`PLACE_NOT_KEPT: "${'a\n'.repeat(100)}"`);
   assert.equal(m.split('\n').length, 1);
   assert.ok(m.length < HIDE_MARKER.length + 150);
+});
+
+test('race: card moved to another list between plan and apply — not archived, no marker', async () => {
+  const s = await setup();
+  // Simulate the race: the plan sees Munich in the run column, but the re-read during apply shows it moved.
+  const realCard = s.api.card;
+  (s.api as unknown as Record<string, unknown>).card = async (id: string) => {
+    const c = await (realCard as (id: string) => Promise<TCard>)(id);
+    // Return Munich as having been moved to the Applied list.
+    return id === s.munich.id ? { ...c, idList: s.other.id } : c;
+  };
+  try {
+    const r = await s.run({ confirmed: true });
+    // Munich was skipped (moved); nothing was hidden.
+    assert.equal(r.text, 'Hid 0 · restored 0 · unchanged 1.');
+    assert.equal(await s.closed(s.munich), false);
+    assert.deepEqual(s.fake.commentsOn(s.munich.id), [], 'no marker on a moved card');
+  } finally {
+    (s.api as unknown as Record<string, unknown>).card = realCard;
+  }
+});
+
+test('race: card user-archived between plan and apply — not hidden again, no marker posted', async () => {
+  const s = await setup();
+  // Simulate the race: the plan sees Munich as open, but the re-read during apply shows it was user-archived.
+  const realCard = s.api.card;
+  (s.api as unknown as Record<string, unknown>).card = async (id: string) => {
+    const c = await (realCard as (id: string) => Promise<TCard>)(id);
+    return id === s.munich.id ? { ...c, closed: true } : c;
+  };
+  try {
+    const r = await s.run({ confirmed: true });
+    assert.equal(r.text, 'Hid 0 · restored 0 · unchanged 1.');
+    assert.deepEqual(s.fake.commentsOn(s.munich.id), [], 'no bot marker on user-archived card');
+  } finally {
+    (s.api as unknown as Record<string, unknown>).card = realCard;
+  }
+  // The card has no bot hide marker so it must not be restorable.
+  await assert.rejects(s.api.restoreCard(s.munich.id), ImmutableCardError);
+});
+
+test('stranded marker: archive succeeds but response is lost — card is closed, count as hidden, no cancel marker', async () => {
+  const s = await setup();
+  s.fake.setNow(new Date('2026-11-17T02:00:00Z'));
+  // Simulate a network blip: the archive request reached the server (card is now closed) but the response was lost.
+  const realArchive = s.api.archiveCard;
+  (s.api as unknown as Record<string, unknown>).archiveCard = async (id: string) => {
+    await (realArchive as (id: string) => Promise<unknown>)(id); // actually closes the card
+    throw new Error('network blip after archive');
+  };
+  try {
+    const r = await s.run({ confirmed: true });
+    // Re-read saw the card was closed: counted as hidden, no cancel marker.
+    assert.equal(r.text, 'Hid 1 · restored 0 · unchanged 1.');
+    assert.deepEqual(
+      s.fake.commentsOn(s.munich.id),
+      [`${HIDE_MARKER} · PLACE_NOT_KEPT: "Munich"`],
+      'hide marker posted, no cancel',
+    );
+  } finally {
+    (s.api as unknown as Record<string, unknown>).archiveCard = realArchive;
+  }
+});
+
+test('planning budget cut short: partial plan with partial-coverage note; second run finishes', async () => {
+  const s = await setup();
+  const col2 = await s.raw.createList(BOARDS.jobs, 'Nov 18 · 09:00', 'bottom');
+  await s.card('5 · Acme — Marketer', desc('k:munich-col2', 'Munich'), col2.id);
+
+  // After first column is planned, make Date.now return past the planning budget.
+  let firstListCardsDone = false;
+  const baseNow = Date.now();
+  const realNow = Date.now;
+  const realListCards = s.api.listCards;
+  (s.api as unknown as Record<string, unknown>).listCards = async (id: string) => {
+    const result = await (realListCards as (id: string) => Promise<unknown>)(id);
+    firstListCardsDone = true;
+    return result;
+  };
+  Date.now = () => firstListCardsDone ? baseNow + PLAN_BUDGET_MS + 1 : baseNow;
+
+  try {
+    const r = await s.run();
+    // Only 1 of 2 columns was planned; partial-coverage note included.
+    assert.match(r.text, /1 of 2 run columns/);
+    assert.match(r.text, /not yet planned/);
+    assert.match(r.text, /refilter.*again/);
+    assert.ok(r.proposal, 'still proposed despite partial plan');
+  } finally {
+    Date.now = realNow;
+    (s.api as unknown as Record<string, unknown>).listCards = realListCards;
+  }
 });

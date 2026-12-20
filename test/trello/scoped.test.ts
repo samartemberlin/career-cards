@@ -267,6 +267,16 @@ test('list outside scope throws ScopeError after lookup', async () => {
   assert.equal(log.filter(c => c.method === 'list').length, 1);
 });
 
+test('listCards on a list from another board throws ScopeError', async () => {
+  const { api, log } = makeStub({
+    listResult: () => makeList({ id: 'list-other', idBoard: 'board-other' }),
+  });
+  const scoped = scopeClient(api, { boards: ['board1'] });
+  await assert.rejects(() => scoped.listCards('list-other'), ScopeError);
+  assert.equal(log.filter(c => c.method === 'list').length, 1, 'one lookup to check the board');
+  assert.equal(log.filter(c => c.method === 'listCards').length, 0, 'no listCards call after scope rejection');
+});
+
 test('checklist outside scope throws ScopeError after lookup of checklist then card', async () => {
   const { api, log } = makeStub({
     checklistResult: () => makeChecklist({ id: 'check-other', idCard: 'card-other' }),
