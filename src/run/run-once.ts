@@ -10,7 +10,7 @@ import { readingText } from '../compile/reading.ts';
 import { buildMasker, buildScoreContext, PrivacyError } from '../privacy.ts';
 import type { MaskedContext } from '../privacy.ts';
 import type { BotApi, TCard, TrelloApi } from '../trello/api.ts';
-import { runColumnName, parseJobLink } from '../trello/cards.ts';
+import { runColumnName } from '../trello/cards.ts';
 import { ConfigInvalid, readUserConfig } from '../trello/config.ts';
 import type { ConfigProblem, UserBoards } from '../trello/config.ts';
 import { loadJobIndex } from '../trello/job-index.ts';
@@ -20,6 +20,7 @@ import { isGuardError, scopeUserBoards } from '../trello/scoped.ts';
 import { archiveRunCards, writeRunColumn } from './column.ts';
 import { refreshBoard, REFRESH_SHARE } from './refresh.ts';
 import { checkOpen as defaultCheckOpen } from '../bot/open.ts';
+import { makeCardCheck } from '../bot/net.ts';
 import { createRunLog, secretsFromEnv } from './log.ts';
 import { isoDateIn, processJobs } from './process.ts';
 import type { ProcessDeps } from './process.ts';
@@ -53,6 +54,10 @@ export type RunDeps = {
   compile?: { attempts?: number; pauseMs?: number };
   /** Tests only: overrides the per-card open check for refresh. By default uses src/bot/open.ts checkOpen. */
   refreshCheck?: (card: TCard) => Promise<{ verdict: 'open' | 'closed' | 'unknown' }>;
+  /** Tests only: called with the computed refresh deadline right before refreshBoard runs. */
+  onRefreshDeadline?: (deadline: number) => void;
+  /** Tests only: replaces the entire refreshBoard call; must resolve or reject. */
+  refreshBoardFn?: typeof refreshBoard;
 };
 
 export type RunOpts = {
@@ -77,7 +82,9 @@ export type RunOutcome = {
 const DEFAULT_TZ = 'Europe/Berlin';
 const DEFAULT_BUDGET_MS = 55 * 60_000;
 const SCORING_MARGIN_MS = 5 * 60_000;
-const ARCHIVE_MARGIN_MS = 60_000;
+export const ARCHIVE_MARGIN_MS = 60_000;
+/** Time reserved for archiving to start and complete minimum work after the refresh phase. */
+export const REFRESH_RESERVE_MS = 10_000;
 const COMMENT_MAX = 2000;
 const SOURCE_ERROR_MAX = 300;
 const SKIP_REASON = 'another run in progress';
@@ -343,31 +350,35 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
         log(`run column ${column} failed: ${firstLine(message(e))}`);
       }
     }
-    // Refresh: check open run columns and To apply for closed postings.
-    // Gets at most REFRESH_SHARE of the total budget, measured from now.
     {
+      const refreshDeadline = Math.min(
+        Date.now() + budgetMs * REFRESH_SHARE,
+        t0 + budgetMs - ARCHIVE_MARGIN_MS - REFRESH_RESERVE_MS,
+      );
+      deps.onRefreshDeadline?.(refreshDeadline);
       const checkFn: (card: TCard) => Promise<{ verdict: 'open' | 'closed' | 'unknown' }> =
         deps.refreshCheck ??
-        ((card) => {
-          const url = parseJobLink(card.desc);
-          if (!url) return Promise.resolve({ verdict: 'unknown' });
-          return defaultCheckOpen(url, { env: deps.env });
+        makeCardCheck((url) => defaultCheckOpen(url, { env: deps.env }), { deadline: () => refreshDeadline });
+      try {
+        const refreshFn = deps.refreshBoardFn ?? refreshBoard;
+        const refreshResult = await refreshFn(api, deps.boards.jobs, {
+          deadline: refreshDeadline,
+          timeZone: tz,
+          now: deps.now,
+          checkOpen: checkFn,
+          log,
         });
-      const refreshResult = await refreshBoard(api, deps.boards.jobs, {
-        deadline: Date.now() + budgetMs * REFRESH_SHARE,
-        timeZone: tz,
-        now: deps.now,
-        checkOpen: checkFn,
-        log,
-      });
-      stats.refresh = {
-        moved: refreshResult.moved.length,
-        unknown: refreshResult.unknown,
-        checked: refreshResult.checked,
-        left: refreshResult.left,
-      };
-      if (refreshResult.moved.length > 0) {
-        log(`refresh: moved ${refreshResult.moved.length} cards to Closed`);
+        stats.refresh = {
+          moved: refreshResult.moved.length,
+          unknown: refreshResult.unknown,
+          checked: refreshResult.checked,
+          left: refreshResult.left,
+        };
+        if (refreshResult.moved.length > 0) log(`refresh: moved ${refreshResult.moved.length} cards to Closed`);
+      } catch (e) {
+        if (isGuardError(e)) throw e;
+        stats.warnings.push(`refresh failed: ${firstLine(message(e))}`);
+        log(`refresh failed: ${firstLine(message(e))}`);
       }
     }
 

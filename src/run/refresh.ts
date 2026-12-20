@@ -6,6 +6,9 @@ import { isGuardError } from '../trello/scoped.ts';
 /** Refresh's share of a nightly run's time budget. */
 export const REFRESH_SHARE = 0.2;
 
+/** Minimum time before the deadline at which a new card's check is started (ms). */
+export const REFRESH_CARD_RESERVE_MS = 45_000;
+
 // Fixed month abbreviations (same set as runColumnName in cards.ts).
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
@@ -25,7 +28,7 @@ type RefreshApi = Pick<BotApi, 'lists' | 'cards' | 'comment' | 'moveCard' | 'cre
  *  For each closed posting: comments "Posting closed on <Mon D>" then moves to Closed.
  *  Comment comes before move; a failed move counts as unknown and nothing more is posted.
  *  A card the user moved between listing and acting is skipped (re-read guard, invariant 13).
- *  Stops when the deadline is reached; `left` is how many cards were not checked. */
+ *  Stops when the deadline is reached or when ctx.signal aborts; `left` is how many cards were not checked. */
 export async function refreshBoard(
   api: RefreshApi,
   jobsBoardId: string,
@@ -35,21 +38,20 @@ export async function refreshBoard(
     now: () => Date;
     checkOpen: (card: TCard) => Promise<{ verdict: 'open' | 'closed' | 'unknown' }>;
     log: (s: string) => void;
+    signal?: AbortSignal;
   },
 ): Promise<{ moved: TCard[]; unknown: number; checked: number; left: number }> {
   const lists = await api.lists(jobsBoardId, 'open');
 
-  // Lists to check: open (not archived) run columns + "To apply".
   const checkListIds = new Set(
     lists
-      .filter((l) => !l.closed && (isRunColumnName(l.name) || normalizeListName(l.name) === 'to apply'))
+      .filter((l) => isRunColumnName(l.name) || normalizeListName(l.name) === 'to apply')
       .map((l) => l.id),
   );
 
   if (checkListIds.size === 0) return { moved: [], unknown: 0, checked: 0, left: 0 };
 
   // Resolve the Closed list id lazily: only if we actually need to move a card.
-  // This avoids creating standard lists when no cards need moving.
   let closedListId: string | null = null;
   const getClosedListId = async (): Promise<string> => {
     if (closedListId === null) {
@@ -58,7 +60,6 @@ export async function refreshBoard(
     return closedListId;
   };
 
-  // All open cards on the board, restricted to checkable lists; run summary cards are skipped.
   const allCards = await api.cards(jobsBoardId, { filter: 'open' });
   const cards = allCards.filter((c) => checkListIds.has(c.idList) && !isRunSummaryTitle(c.name));
 
@@ -68,12 +69,13 @@ export async function refreshBoard(
   let left = 0;
 
   for (let i = 0; i < cards.length; i++) {
-    if (Date.now() >= o.deadline) {
+    if (o.signal?.aborted || Date.now() >= o.deadline - REFRESH_CARD_RESERVE_MS) {
       left = cards.length - i;
       break;
     }
 
     const card = cards[i]!;
+    checked++;
     let verdict: 'open' | 'closed' | 'unknown';
     try {
       verdict = (await o.checkOpen(card)).verdict;
@@ -81,12 +83,11 @@ export async function refreshBoard(
       unknown++;
       continue;
     }
-    checked++;
 
     if (verdict === 'open') continue;
     if (verdict === 'unknown') { unknown++; continue; }
 
-    // verdict === 'closed': re-read first (invariant 13: re-read right before changing a card).
+    // Re-read before changing (invariant 13).
     let fresh;
     try {
       fresh = await api.card(card.id);
@@ -94,7 +95,6 @@ export async function refreshBoard(
       unknown++;
       continue;
     }
-    // User moved or archived the card between listing and now — skip, don't count as unknown.
     if (fresh.closed || fresh.idList !== card.idList) continue;
 
     const label = closedDateLabel(o.now(), o.timeZone);
@@ -121,7 +121,6 @@ export async function refreshBoard(
       o.log(`refresh: closed ${card.id}`);
     } catch (e) {
       if (isGuardError(e)) throw e;
-      // Move failed: count as unknown, post nothing more.
       unknown++;
     }
   }

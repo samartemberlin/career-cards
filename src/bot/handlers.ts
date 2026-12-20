@@ -4,7 +4,7 @@ import { startRun } from '../serve/runs.ts';
 import type { RunStarter } from '../serve/runs.ts';
 import { findRunsList, parseStatusCard } from '../run/status.ts';
 import type { ProcessDeps } from '../run/process.ts';
-import type { BotApi, TCard, TComment, TMember } from '../trello/api.ts';
+import type { BotApi, TComment, TMember } from '../trello/api.ts';
 import type { UserBoards } from '../trello/scoped.ts';
 import { isGuardError } from '../trello/scoped.ts';
 import type { Settings, UserConfig } from '../config/schema.ts';
@@ -17,6 +17,7 @@ import type { Openings } from './stages/company.ts';
 import { parseJobKey, parseJobLink, isRunColumnName, normalizeListName } from '../trello/cards.ts';
 import { ensureJobLists } from '../trello/job-lists.ts';
 import { refreshBoard, closedDateLabel } from '../run/refresh.ts';
+import { makeCardCheck } from './net.ts';
 import type { UrlGuard } from '../net/safe-fetch.ts';
 import type { CallOpts, Env } from '../pipeline/llm.ts';
 
@@ -89,62 +90,61 @@ async function checkPosting(ctx: CommandCtx, _args: unknown): Promise<HandlerRes
   const result = await ctx.net.checkOpen(link);
 
   if (result.verdict === 'closed') {
-    const listName = card.list.name;
-    const inRunCol = isRunColumnName(listName);
-    const inToApply = normalizeListName(listName) === 'to apply';
+    // Re-read before moving (invariant 13).
+    const fresh = await ctx.api.card(ctx.action.cardId);
+    if (fresh.closed) return { text: `Looks closed: ${result.reason}.`, uncounted: true };
+    const freshListName = fresh.list.name;
+    const inRunCol = isRunColumnName(freshListName);
+    const inToApply = normalizeListName(freshListName) === 'to apply';
 
     if (inRunCol || inToApply) {
-      // Comment + move to Closed. Comment comes before move; a failed move says nothing more.
       const label = closedDateLabel(ctx.now, ctx.settings.timezone);
+      let moved = false;
       try {
-        const jobLists = await ensureJobLists(ctx.api, card.idBoard);
+        const jobLists = await ensureJobLists(ctx.api, fresh.idBoard);
         await ctx.api.comment(card.id, `Posting closed on ${label}`);
-        try {
-          await ctx.api.moveCard(card.id, jobLists['Closed']);
-          return { text: `Looks closed: ${result.reason}. Card moved to Closed.`, uncounted: true };
-        } catch (e) {
-          if (isGuardError(e)) throw e;
-          // Move failed: post nothing more.
-          return { text: `Looks closed: ${result.reason}.`, uncounted: true };
-        }
+        await ctx.api.moveCard(card.id, jobLists['Closed']);
+        moved = true;
       } catch (e) {
         if (isGuardError(e)) throw e;
-        return { text: `Looks closed: ${result.reason}.`, uncounted: true };
       }
+      return { text: `Looks closed: ${result.reason}.${moved ? ' Card moved to Closed.' : ''}`, uncounted: true };
     }
 
-    // Applied, Interview, Rejected or any other list: report only, no move.
     return { text: `Looks closed: ${result.reason}.`, uncounted: true };
   }
 
-  // Open or unknown: run the legit reader and combine both answers.
   const legit = await checkLegit(ctx, {});
   if (result.verdict === 'open') return { ...legit, text: `Still open: ${result.reason}.\n\n${legit.text}` };
-  // Unknown: include the posting link so the user can check manually.
   return { ...legit, text: `Couldn't verify if still open: ${result.reason}. Check it yourself: ${link}\n\n${legit.text}`, links: [...(legit.links ?? []), link] };
 }
 
-const REFRESH_HANDLER_DEADLINE_MS = 240_000; // 4 minutes; within a typical webhook timeout
+/** How long the /bot refresh command is allowed to run, measured from when the comment arrived. */
+const REFRESH_HANDLER_BUDGET_MS = 240_000;
+/** Minimum time before the deadline to skip starting a /bot refresh pass. */
+const REFRESH_HANDLER_MIN_REMAINING_MS = 45_000;
 
 async function refreshBoardHandler(ctx: CommandCtx, _args: unknown): Promise<HandlerResult> {
-  const checkOpenFn = (card: TCard): Promise<{ verdict: 'open' | 'closed' | 'unknown' }> => {
-    const url = parseJobLink(card.desc);
-    if (!url) return Promise.resolve({ verdict: 'unknown' });
-    return ctx.net.checkOpen(url);
-  };
+  const arrivedAt = new Date(ctx.action.date).getTime();
+  const deadline = arrivedAt + REFRESH_HANDLER_BUDGET_MS;
+  if (deadline - Date.now() < REFRESH_HANDLER_MIN_REMAINING_MS) {
+    return { text: 'Not enough time left to refresh.' };
+  }
+
+  const checkFn = makeCardCheck(ctx.net.checkOpen, { deadline: () => deadline });
 
   const result = await refreshBoard(ctx.api, ctx.boards.jobs, {
-    deadline: Date.now() + REFRESH_HANDLER_DEADLINE_MS,
+    deadline,
     timeZone: ctx.settings.timezone,
     now: () => ctx.now,
-    checkOpen: checkOpenFn,
+    checkOpen: checkFn,
     log: ctx.log,
+    signal: ctx.signal,
   });
 
   const links = result.moved.slice(0, 10).map((c) => c.shortUrl);
   const counts = `${result.moved.length} moved, ${result.unknown} couldn't check, ${result.left} left`;
-  const text = links.length > 0 ? `${counts}\n${links.join('\n')}` : counts;
-  return { text, links, uncounted: true };
+  return { text: counts, links };
 }
 
 export const HANDLERS: Partial<Record<string, Handler>> = {

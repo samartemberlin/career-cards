@@ -72,7 +72,7 @@ test('refreshBoard: closed cards in run columns move to Closed with comment; ope
 
   const NOW = new Date('2026-11-10T10:00:00Z');
   const result = await refreshBoard(api, JOBS_BOARD, {
-    deadline: Date.now() + 10_000,
+    deadline: Date.now() + 60_000,
     timeZone: 'UTC',
     now: () => NOW,
     checkOpen: byUrl({
@@ -132,7 +132,7 @@ test('refreshBoard: cards in Applied, Interview, Rejected, Irrelevant, archived 
 
   let checkCount = 0;
   const result = await refreshBoard(api, JOBS_BOARD, {
-    deadline: Date.now() + 10_000,
+    deadline: Date.now() + 60_000,
     timeZone: 'UTC',
     now: () => new Date('2026-11-10T10:00:00Z'),
     checkOpen: async () => { checkCount++; return { verdict: 'closed' }; },
@@ -152,7 +152,7 @@ test('refreshBoard: card moved by user between listing and acting is skipped', a
   const card = await inner.createCard({ idList: col.id, name: '7 · A — J1', desc: makeJobDesc('https://a.example/job'), pos: 'bottom' });
 
   const result = await refreshBoard(api, JOBS_BOARD, {
-    deadline: Date.now() + 10_000,
+    deadline: Date.now() + 60_000,
     timeZone: 'UTC',
     now: () => new Date('2026-11-10T10:00:00Z'),
     checkOpen: async (c) => {
@@ -205,7 +205,7 @@ test('refreshBoard: run summary cards are not checked', async () => {
 
   let checked: string[] = [];
   await refreshBoard(api, JOBS_BOARD, {
-    deadline: Date.now() + 10_000,
+    deadline: Date.now() + 60_000,
     timeZone: 'UTC',
     now: () => new Date('2026-11-10T10:00:00Z'),
     checkOpen: async (c) => { checked.push(c.id); return { verdict: 'open' }; },
@@ -225,7 +225,7 @@ test('refreshBoard: move failure counts as unknown, no additional comment', asyn
   fake.failNext('PUT', /\/cards\//, 400, 1);
 
   const result = await refreshBoard(api, JOBS_BOARD, {
-    deadline: Date.now() + 10_000,
+    deadline: Date.now() + 60_000,
     timeZone: 'UTC',
     now: () => new Date('2026-11-10T10:00:00Z'),
     checkOpen: async () => ({ verdict: 'closed' }),
@@ -239,4 +239,50 @@ test('refreshBoard: move failure counts as unknown, no additional comment', asyn
   // The comment was posted before the move attempt
   const comments = fake.commentsOn(card.id);
   assert.ok(comments.some((c) => c.startsWith('Posting closed on')), 'comment was posted');
+});
+
+test('refreshBoard: card archived between listing and acting is skipped (re-read guard, invariant 13)', async () => {
+  const { inner, api } = setup();
+
+  const col = await inner.createList(JOBS_BOARD, 'Nov 10 · 01:00', 'bottom');
+  const card = await inner.createCard({ idList: col.id, name: '7 · A — J1', desc: makeJobDesc('https://a.example/job'), pos: 'bottom' });
+
+  const result = await refreshBoard(api, JOBS_BOARD, {
+    deadline: Date.now() + 60_000,
+    timeZone: 'UTC',
+    now: () => new Date('2026-11-10T10:00:00Z'),
+    checkOpen: async (c) => {
+      // Archive the card during the check (simulates user archiving concurrently)
+      if (c.id === card.id) await api.archiveCard(card.id);
+      return { verdict: 'closed' };
+    },
+    log: () => {},
+  });
+
+  assert.equal(result.checked, 1, 'check ran');
+  assert.equal(result.moved.length, 0, 'archived card not moved');
+  assert.equal(result.unknown, 0, 'not counted as unknown — user action');
+});
+
+test('refreshBoard: a checkOpen that throws counts as checked and unknown', async () => {
+  const { inner, api } = setup();
+
+  const col = await inner.createList(JOBS_BOARD, 'Nov 10 · 01:00', 'bottom');
+  for (let i = 0; i < 3; i++) {
+    await inner.createCard({ idList: col.id, name: `7 · A — J${i}`, desc: makeJobDesc(`https://a.example/${i}`), pos: 'bottom' });
+  }
+
+  let calls = 0;
+  const result = await refreshBoard(api, JOBS_BOARD, {
+    deadline: Date.now() + 60_000,
+    timeZone: 'UTC',
+    now: () => new Date('2026-11-10T10:00:00Z'),
+    checkOpen: async () => { calls++; throw new Error('network timeout'); },
+    log: () => {},
+  });
+
+  assert.equal(calls, 3, 'all 3 cards attempted');
+  assert.equal(result.checked, 3, 'threw cards count as checked');
+  assert.equal(result.unknown, 3, 'threw cards count as unknown');
+  assert.equal(result.moved.length, 0);
 });

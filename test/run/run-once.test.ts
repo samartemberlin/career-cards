@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runOnce } from '../../src/run/run-once.ts';
+import { runOnce, ARCHIVE_MARGIN_MS, REFRESH_RESERVE_MS } from '../../src/run/run-once.ts';
 import type { RunDeps, RunOpts } from '../../src/run/run-once.ts';
 import { REFRESH_SHARE } from '../../src/run/refresh.ts';
 import { parseStatusCard } from '../../src/run/status.ts';
@@ -621,25 +621,63 @@ test('nightly run: refresh runs after column write; its counts appear on the sta
   assert.ok(statusDesc.includes('1 moved'), `expected 1 moved in Refresh line, got: ${statusDesc.slice(0, 300)}`);
 });
 
-test('nightly run: refresh uses at most REFRESH_SHARE of the budget (deadline check)', async () => {
+test('nightly run: refresh deadline respects both REFRESH_SHARE and the archive-margin bounds', async () => {
   const t = await setup({ rows: [row(1)] });
 
-  // Track when the refresh checkOpen is called vs the deadline
-  const deadlines: number[] = [];
-  const t0 = Date.now();
-  t.deps.refreshCheck = async () => {
-    deadlines.push(Date.now());
-    return { verdict: 'open' as const };
-  };
+  const capturedDeadlines: number[] = [];
+  t.deps.onRefreshDeadline = (d) => capturedDeadlines.push(d);
+  t.deps.refreshCheck = async () => ({ verdict: 'open' as const });
 
-  // Use a very short budget to test that refresh deadline ≈ budgetMs * REFRESH_SHARE
-  const budgetMs = 2_000; // 2 seconds
+  const t0 = Date.now();
+  const budgetMs = 300_000; // 5 minutes
   const out = await runOnce(t.deps, { trigger: 'scheduled', dryRun: false, budgetMs });
   assert.equal(out.state, 'ok');
+  assert.equal(capturedDeadlines.length, 1, 'deadline callback called once');
 
-  // The refresh deadline should have been around t0 + budgetMs * REFRESH_SHARE
-  // (we can't easily measure this precisely, but we can verify refresh ran)
-  assert.ok(deadlines.length >= 0, 'refresh was attempted');
-  // REFRESH_SHARE constant is 0.2
-  assert.equal(REFRESH_SHARE, 0.2);
+  const deadline = capturedDeadlines[0]!;
+  const tolerance = 2_000; // 2 s for processing time between t0 and the deadline calculation
+  // Bound 1: at most REFRESH_SHARE of the total budget from t0
+  assert.ok(deadline <= t0 + budgetMs * REFRESH_SHARE + tolerance, `deadline ${deadline} exceeds bound 1 (${t0 + budgetMs * REFRESH_SHARE})`);
+  // Bound 2: leaves room for archiving (ARCHIVE_MARGIN_MS + REFRESH_RESERVE_MS before the end of the budget)
+  assert.ok(deadline <= t0 + budgetMs - ARCHIVE_MARGIN_MS - REFRESH_RESERVE_MS + tolerance, `deadline ${deadline} exceeds bound 2`);
+});
+
+test('nightly run: refresh deadline is capped by archive-margin bound when budget is very small', async () => {
+  const t = await setup({ rows: [row(1)] });
+
+  const capturedDeadlines: number[] = [];
+  t.deps.onRefreshDeadline = (d) => capturedDeadlines.push(d);
+  t.deps.refreshCheck = async () => ({ verdict: 'open' as const });
+
+  // With a small budget, bound 2 (t0 + budgetMs - margins) is tighter than bound 1 (t0 + 20% of budget)
+  // e.g. budgetMs=300_000 → bound1=60_000, bound2=230_000; bound1 wins
+  // e.g. budgetMs=80_000  → bound1=16_000, bound2=10_000;  bound2 wins
+  const t0 = Date.now();
+  const budgetMs = 80_000; // bound 2 is tighter
+  const out = await runOnce(t.deps, { trigger: 'scheduled', dryRun: false, budgetMs });
+  assert.equal(out.state, 'ok');
+  assert.equal(capturedDeadlines.length, 1, 'deadline callback called once');
+
+  const deadline = capturedDeadlines[0]!;
+  const tolerance = 2_000;
+  const bound2 = t0 + budgetMs - ARCHIVE_MARGIN_MS - REFRESH_RESERVE_MS;
+  assert.ok(deadline <= bound2 + tolerance, `deadline ${deadline} should respect archive bound ${bound2}`);
+});
+
+test('nightly run: a refresh error becomes a warning on the status card; archiving still runs', async () => {
+  const t = await setup({ rows: [row(1)] });
+
+  // refreshBoardFn throws a non-guard error (simulates board API failure)
+  t.deps.refreshBoardFn = async () => { throw new Error('simulated network failure'); };
+
+  const out = await run(t.deps);
+  assert.equal(out.state, 'ok', 'run does not fail on a refresh error');
+
+  // Warning appears on the status card
+  const statusCards = await runCards(t);
+  const desc = statusCards[0]!.desc;
+  assert.ok(desc.includes('refresh failed'), `expected refresh warning in status card, got: ${desc.slice(0, 400)}`);
+
+  // stats.refresh is null (not populated on failure)
+  assert.equal(out.stats.refresh, null, 'refresh stats not set when refresh throws');
 });
