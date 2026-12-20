@@ -35,8 +35,8 @@ export class OriginalsWriteError extends Error {
 
 export class ImmutableCardError extends Error {
   readonly cardId: string;
-  constructor(cardId: string) {
-    super(`Write to card ${cardId} rejected: the bot only changes cards it has just created`);
+  constructor(cardId: string, why = 'the bot only changes cards it has just created') {
+    super(`Write to card ${cardId} rejected: ${why}`);
     this.name = 'ImmutableCardError';
     this.cardId = cardId;
   }
@@ -119,6 +119,10 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
     lists: async (boardId, filter) => { assertBoard(boardId); return api.lists(boardId, filter); },
     cards: async (boardId, opts) => { assertBoard(boardId); return api.cards(boardId, opts); },
     allCards: async (boardId) => { assertBoard(boardId); return api.allCards(boardId); },
+    listCards: async (listId) => {
+      await verifyList(listId);
+      return api.listCards(listId);
+    },
     labels: async (boardId) => { assertBoard(boardId); return api.labels(boardId); },
     createLabel: async (boardId, name, color) => { assertBoard(boardId); return api.createLabel(boardId, name, color); },
     createList: async (boardId, name, pos) => { assertBoard(boardId); return api.createList(boardId, name, pos); },
@@ -215,6 +219,18 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
       return api.cardComments(cardId, o);
     },
 
+    cardCloseActions: async (cardId) => {
+      const c = await api.card(cardId);
+      assertBoard(c.idBoard);
+      return api.cardCloseActions(cardId);
+    },
+
+    cardListActions: async (cardId) => {
+      const c = await api.card(cardId);
+      assertBoard(c.idBoard);
+      return api.cardListActions(cardId);
+    },
+
     boardComments: async (boardId, o) => { assertBoard(boardId); return api.boardComments(boardId, o); },
 
     addBoardMember: async (boardId, memberId) => { assertBoard(boardId); return api.addBoardMember(boardId, memberId); },
@@ -244,6 +260,7 @@ export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
     list: (id) => inner.list(id),
     cards: (boardId, opts) => inner.cards(boardId, opts),
     allCards: (boardId) => inner.allCards(boardId),
+    listCards: (listId) => inner.listCards(listId),
     card: (id) => inner.card(id),
     checklist: (id) => inner.checklist(id),
     labels: (boardId) => inner.labels(boardId),
@@ -266,6 +283,8 @@ export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
     moveCard: (cardId, listId) => inner.moveCard(cardId, listId),
 
     cardComments: (cardId, o) => inner.cardComments(cardId, o),
+    cardCloseActions: (cardId) => inner.cardCloseActions(cardId),
+    cardListActions: (cardId) => inner.cardListActions(cardId),
     boardComments: (boardId, o) => inner.boardComments(boardId, o),
 
     action: (id) => inner.action(id),

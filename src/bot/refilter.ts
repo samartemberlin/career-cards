@@ -1,0 +1,311 @@
+// `refilter`: applies the current Profiles board to open run columns and To apply, moving non-matching
+// cards to Irrelevant and bot-moved ones back when they pass again (docs/refilter-design.md).
+import { CompileFailed, CompileUnavailable } from '../compile/compile.ts';
+import { RULE_TEXT } from '../compile/filter.ts';
+import type { Job } from '../pipeline/keys.ts';
+import { scoreAll } from '../pipeline/score.ts';
+import { buildScoreContext, PrivacyError } from '../privacy.ts';
+import { compileUser } from '../run/profiles.ts';
+import { RUNS_LIST, parseStatusCard, topRules } from '../run/status.ts';
+import { evidenceOf, ruleId } from '../run/stats.ts';
+import type { TCard } from '../trello/api.ts';
+import { isRunColumnName, isRunSummaryTitle, normalizeListName } from '../trello/cards.ts';
+import { ensureJobLists } from '../trello/job-lists.ts';
+import {
+  moveMarker, movedToIrrelevantByBot, newestMoveMarker, parseMoveMarkerOrigin,
+} from '../trello/refilter-marker.ts';
+import { isGuardError } from '../trello/scoped.ts';
+import { parseJobCard } from './context.ts';
+import type { CommandCtx, HandlerResult } from './handlers.ts';
+import { escapeText } from './reply.ts';
+import { MASKING_REPLY, QUOTA_REPLY } from './stages/call.ts';
+import { stageOpts } from './stages/handler.ts';
+
+/**
+ * Overall cap from handler entry to reply, well inside the dispatcher's 300 s comment timeout.
+ * Planning and apply each cap at the earlier of their own budget and this deadline.
+ */
+export const HANDLER_BUDGET_MS = 240_000;
+/** Stops starting writes this long after compile and planning finish, inside the comment's 5-minute timeout. */
+export const APPLY_BUDGET_MS = 180_000;
+/** Stops scanning columns after this long; partial run is reported and the user reruns. */
+export const PLAN_BUDGET_MS = 120_000;
+const EXAMPLES = 3;
+const EVIDENCE_MAX = 120;
+
+const WHERE = "`refilter` works on any card on the Jobs board, or on a run's status card in System › Runs.";
+const NO_COLUMNS = 'No open run columns found on the Jobs board.';
+const RUN_ACTIVE = 'A run is in progress, so I changed nothing. Try `refilter` again once its status card appears.';
+const RUN_UNKNOWN = "I couldn't check whether a run is in progress, so I changed nothing. Try again in a few minutes.";
+const NOTHING = 'Nothing to change.';
+
+/** The job a card holds, as the filter sees it: no employment type, so the rules that need one never reject. */
+function jobOf(c: TCard): Job | null {
+  const f = parseJobCard(c.name, c.desc);
+  if (!f) return null;
+  return {
+    key: f.key, url: f.url, company: f.company, title: f.title,
+    ...(f.location ? { location: f.location } : {}),
+    ...(f.jd ? { jd: f.jd } : {}),
+  };
+}
+
+/** `ID: "evidence"` — the second half of a move-marker's human-readable line. */
+function reasonFragment(reason: string): string {
+  const id = ruleId(reason);
+  const ev = evidenceOf(reason).replace(/\s+/g, ' ').trim();
+  const clipped = ev.length > EVIDENCE_MAX ? `${ev.slice(0, EVIDENCE_MAX - 1)}…` : ev;
+  return `${id}: "${escapeText(clipped)}"`;
+}
+
+/** Per-list counts for the reply. */
+type ListCounts = { name: string; out: number; back: number };
+
+/** Item ready to move to Irrelevant. */
+type MoveOutItem = { card: TCard; fromListId: string; fromListName: string; reason: string };
+/** Item ready to move back from Irrelevant. */
+type MoveBackItem = { card: TCard; toListId: string; toListName: string };
+
+const message = (e: unknown) => (e instanceof Error ? e.message.split('\n')[0] : String(e));
+
+async function runActive(ctx: CommandCtx): Promise<HandlerResult | null> {
+  try {
+    return (await ctx.starter.isRunning({ claim: false })) ? { text: RUN_ACTIVE, uncounted: true } : null;
+  } catch (e) {
+    ctx.log(`run state unknown: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`);
+    return { text: RUN_UNKNOWN, uncounted: true };
+  }
+}
+
+async function checkTriggerCard(ctx: CommandCtx): Promise<HandlerResult | null> {
+  const card = await ctx.api.card(ctx.action.cardId);
+  if (card.idBoard === ctx.boards.jobs) return null;
+  if (card.idBoard === ctx.boards.system && card.list.name.trim() === RUNS_LIST && parseStatusCard(card)) return null;
+  return { text: WHERE, uncounted: true };
+}
+
+async function compileFilter(ctx: CommandCtx) {
+  const cfg = await ctx.config();
+  try {
+    const r = await compileUser(cfg, { ...stageOpts(ctx), attempts: 1 });
+    return { cfg, filter: r.filter, rubric: r.rubric };
+  } catch (e) {
+    if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message), uncounted: true } as HandlerResult;
+    if (e instanceof CompileFailed) return { text: `I couldn't read your Profiles cards just now: ${e.problems[0]!.card}: ${e.problems[0]!.reason}` } as HandlerResult;
+    if (e instanceof CompileUnavailable) {
+      if (e.kind === 'quota') return { text: QUOTA_REPLY } as HandlerResult;
+      return { text: `The model's reading of your cards didn't check out (${e.reason}). Try again in a minute.` } as HandlerResult;
+    }
+    throw e;
+  }
+}
+
+/** Build the reply lines after all moves have been applied. */
+function buildReply(
+  byList: Map<string, ListCounts>,
+  reasons: { reason: string }[],
+  scored: { left: number; errors: number; partial: boolean },
+): string {
+  const listLines: string[] = [];
+  for (const { name, out, back } of byList.values()) {
+    if (out === 0 && back === 0) continue;
+    const parts: string[] = [];
+    if (out > 0) parts.push(`out ${out}`);
+    if (back > 0) parts.push(`back ${back}`);
+    listLines.push(`${name}: ${parts.join(', ')}`);
+  }
+
+  const ruleCounts: Record<string, number> = {};
+  const ruleExamples: Record<string, Record<string, number>> = {};
+  for (const { reason } of reasons) {
+    const id = ruleId(reason);
+    ruleCounts[id] = (ruleCounts[id] ?? 0) + 1;
+    const ev = evidenceOf(reason);
+    if (ev) (ruleExamples[id] ??= {})[ev] = (ruleExamples[id]?.[ev] ?? 0) + 1;
+  }
+  const ruleLines = topRules(ruleCounts, Object.keys(ruleCounts).length).map(([id, n]) => {
+    const ex = Object.entries(ruleExamples[id] ?? {}).sort((a, b) => b[1] - a[1]).slice(0, EXAMPLES);
+    return `${RULE_TEXT[id] ?? id}: ${n}${ex.length ? ` — ${ex.map(([e, c]) => `${e}${c > 1 ? ` ${c}` : ''}`).join(', ')}` : ''}`;
+  });
+
+  const lines = [...listLines, ...(ruleLines.length && listLines.length ? [''] : []), ...ruleLines];
+  if (scored.left > 0) lines.push(`${scored.left} ${scored.left === 1 ? 'card' : 'cards'} not yet scored; run \`refilter\` again.`);
+  if (scored.errors > 0) lines.push(`${scored.errors} scoring ${scored.errors === 1 ? 'error' : 'errors'}; see the service log.`);
+  if (scored.partial) lines.push('Some columns were not fully scanned; run `refilter` again.');
+  return lines.join('\n') || NOTHING;
+}
+
+export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<HandlerResult> {
+  const overallDeadline = Date.now() + HANDLER_BUDGET_MS;
+
+  const where = await checkTriggerCard(ctx);
+  if (where) return where;
+
+  const busy = await runActive(ctx);
+  if (busy) return busy;
+
+  const compiled = await compileFilter(ctx);
+  if ('text' in compiled) return compiled;
+  const { cfg, filter, rubric } = compiled;
+
+  // Ensure standard lists (Irrelevant, To apply) exist and find run columns.
+  const jobLists = await ensureJobLists(ctx.api, ctx.boards.jobs);
+  const allLists = await ctx.api.lists(ctx.boards.jobs, 'open');
+  const runCols = allLists.filter((l) => isRunColumnName(l.name));
+  if (runCols.length === 0) return { text: NO_COLUMNS };
+  const irrelevantListId = jobLists['Irrelevant'];
+  const toApplyListId = jobLists['To apply'];
+  const toApplyList = allLists.find((l) => l.id === toApplyListId);
+  const scopeCols = [...runCols, ...(toApplyList ? [toApplyList] : [])];
+
+  // --- Plan phase: scan scope columns and Irrelevant ---
+  const planDeadline = Math.min(Date.now() + PLAN_BUDGET_MS, overallDeadline);
+  const moveOutItems: MoveOutItem[] = [];
+  const passItems: { card: TCard; job: Job; fromListId: string; fromListName: string }[] = [];
+  let columnsScanned = 0;
+  let partialScan = false;
+
+  for (const col of scopeCols) {
+    if (Date.now() >= planDeadline || ctx.signal.aborted) { partialScan = true; break; }
+    const cards = await ctx.api.listCards(col.id);
+    for (const card of cards) {
+      if (isRunSummaryTitle(card.name)) continue;
+      const job = jobOf(card);
+      if (!job) continue;
+      const reason = filter(job);
+      if (reason !== null) {
+        moveOutItems.push({ card, fromListId: col.id, fromListName: col.name, reason });
+      } else {
+        passItems.push({ card, job, fromListId: col.id, fromListName: col.name });
+      }
+    }
+    columnsScanned++;
+  }
+
+  // Scan Irrelevant for restore candidates.
+  type RestoreCandidate = { card: TCard; job: Job; toListId: string; toListName: string };
+  const restoreCandidates: RestoreCandidate[] = [];
+  if (!ctx.signal.aborted) {
+    const irrelevantCards = await ctx.api.listCards(irrelevantListId);
+    for (const card of irrelevantCards) {
+      if (isRunSummaryTitle(card.name)) continue;
+      const job = jobOf(card);
+      if (!job) continue;
+      if (Date.now() >= planDeadline) { partialScan = true; break; }
+      const comments = await ctx.api.cardComments(card.id, { pageSize: 1000 });
+      const listChanges = await ctx.api.cardListActions(card.id);
+      if (!movedToIrrelevantByBot(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
+      const marker = newestMoveMarker(comments, ctx.me.id);
+      const originListId = marker ? parseMoveMarkerOrigin(marker.text) : null;
+      if (!originListId) continue;
+      if (filter(job) !== null) continue; // still fails filter, stays in Irrelevant
+      const originListName = allLists.find((l) => l.id === originListId)?.name ?? originListId;
+      restoreCandidates.push({ card, job, toListId: originListId, toListName: originListName });
+    }
+  }
+
+  // --- Score phase: score cards that pass the filter ---
+  const minScore = cfg.settings.min_score;
+  const moveBackItems: MoveBackItem[] = [];
+  let scoreLeft = 0;
+  let scoreErrors = 0;
+
+  const scoreJobs = [...passItems.map((c) => c.job), ...restoreCandidates.map((c) => c.job)];
+  if (scoreJobs.length > 0) {
+    const { llm, signal, log, call } = stageOpts(ctx);
+    const scoreCtx = buildScoreContext({ user: cfg, profile: { rubric, cv: cfg.sharedCv }, llm, translateTitle: false });
+    const applyDeadline = Math.min(Date.now() + APPLY_BUDGET_MS, overallDeadline);
+    // Reserve half the apply budget for scoring; the other half for writes.
+    const scoringDeadline = Math.min(Date.now() + Math.floor(APPLY_BUDGET_MS / 2), overallDeadline);
+    const result = await scoreAll(scoreCtx, scoreJobs, {
+      call, deadline: scoringDeadline, log, ...(signal.aborted ? {} : {}),
+    });
+    scoreLeft = result.left;
+    scoreErrors = result.errors.length;
+    const scoreMap = new Map(result.results.map((r) => [r.key, r.score]));
+
+    for (const item of passItems) {
+      const score = scoreMap.get(item.job.key);
+      if (score !== undefined && score < minScore) {
+        moveOutItems.push({ ...item, reason: `SCORE_BELOW_MIN: "${score}/10"` });
+      }
+      // Else: not scored (budget exhausted) or score >= min_score — stays in column.
+    }
+
+    for (const cand of restoreCandidates) {
+      const score = scoreMap.get(cand.job.key);
+      if (score === undefined) continue; // not scored — can't confirm score, leave in Irrelevant
+      if (score >= minScore) {
+        moveBackItems.push({ card: cand.card, toListId: cand.toListId, toListName: cand.toListName });
+      }
+      // Else: score < min_score — stays in Irrelevant
+    }
+  } else {
+    // No scoring needed: all scope-column cards fail filter, so no passes; restore depends only on filter.
+    for (const cand of restoreCandidates) {
+      moveBackItems.push({ card: cand.card, toListId: cand.toListId, toListName: cand.toListName });
+    }
+  }
+
+  // --- Apply phase ---
+  const byList = new Map<string, ListCounts>();
+  const getList = (id: string, name: string) => {
+    const e = byList.get(id) ?? { name, out: 0, back: 0 };
+    byList.set(id, e);
+    return e;
+  };
+
+  const applyDeadline = Math.min(Date.now() + APPLY_BUDGET_MS, overallDeadline);
+  const reasons: { reason: string }[] = [];
+  let applyFailed = 0;
+
+  for (const item of moveOutItems) {
+    if (Date.now() >= applyDeadline || ctx.signal.aborted) break;
+    try {
+      const fresh = await ctx.api.card(item.card.id);
+      if (fresh.closed || fresh.idList !== item.fromListId) continue; // moved or archived since
+      await ctx.api.comment(item.card.id, moveMarker(reasonFragment(item.reason), item.fromListId));
+      await ctx.api.moveCard(item.card.id, irrelevantListId);
+      getList(item.fromListId, item.fromListName).out++;
+      reasons.push({ reason: item.reason });
+    } catch (e) {
+      if (isGuardError(e)) {
+        ctx.log(`refilter stopped by the guard at ${item.card.id}: ${message(e)}`);
+        throw e;
+      }
+      ctx.log(`refilter move-out ${item.card.id} failed: ${message(e)}`);
+      applyFailed++;
+    }
+  }
+
+  for (const item of moveBackItems) {
+    if (Date.now() >= applyDeadline || ctx.signal.aborted) break;
+    try {
+      // Re-read right before writing to enforce invariant 13.
+      const fresh = await ctx.api.card(item.card.id);
+      if (fresh.idList !== irrelevantListId) continue; // user moved it since
+      const comments = await ctx.api.cardComments(item.card.id, { pageSize: 1000 });
+      const listChanges = await ctx.api.cardListActions(item.card.id);
+      if (!movedToIrrelevantByBot(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
+      await ctx.api.moveCard(item.card.id, item.toListId);
+      getList(item.toListId, item.toListName).back++;
+    } catch (e) {
+      if (isGuardError(e)) {
+        ctx.log(`refilter stopped by the guard at ${item.card.id}: ${message(e)}`);
+        throw e;
+      }
+      ctx.log(`refilter move-back ${item.card.id} failed: ${message(e)}`);
+      applyFailed++;
+    }
+  }
+
+  if (applyFailed > 0) ctx.log(`refilter: ${applyFailed} failed; see the service log`);
+
+  const totalOut = [...byList.values()].reduce((s, v) => s + v.out, 0);
+  const totalBack = [...byList.values()].reduce((s, v) => s + v.back, 0);
+  if (totalOut === 0 && totalBack === 0 && !partialScan) return { text: NOTHING };
+
+  return {
+    text: buildReply(byList, reasons, { left: scoreLeft, errors: scoreErrors, partial: partialScan }),
+  };
+}

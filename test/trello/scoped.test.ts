@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { scopeClient, scopeUserBoards, ScopeError, OriginalsWriteError, isOriginalsName } from '../../src/trello/scoped.ts';
+import { scopeBotClient, scopeClient, scopeUserBoards, ScopeError, OriginalsWriteError, isOriginalsName } from '../../src/trello/scoped.ts';
 import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { TrelloApi, TCard, TCardWithList, TList, TChecklist, TCheckItem, TBoard, TMember, TLabel } from '../../src/trello/api.ts';
 import { createTrelloClient } from '../../src/trello/client.ts';
@@ -65,6 +65,7 @@ function makeStub(opts: StubOpts = {}): { api: TrelloApi; log: CallLog } {
     list: async (id) => { log.push({ method: 'list', args: [id] }); return (opts.listResult ?? (() => makeList({ id })))(); },
     cards: async (boardId, o) => { log.push({ method: 'cards', args: [boardId, o] }); return []; },
     allCards: async (boardId) => { log.push({ method: 'allCards', args: [boardId] }); return []; },
+    listCards: async (listId) => { log.push({ method: 'listCards', args: [listId] }); return []; },
     card: async (id) => { log.push({ method: 'card', args: [id] }); return (opts.cardResult ?? (() => makeCard({ id })))(); },
     checklist: async (id) => { log.push({ method: 'checklist', args: [id] }); return (opts.checklistResult ?? (() => makeChecklist({ id })))(); },
     labels: async (boardId) => { log.push({ method: 'labels', args: [boardId] }); return []; },
@@ -79,6 +80,8 @@ function makeStub(opts: StubOpts = {}): { api: TrelloApi; log: CallLog } {
     createChecklist: async (cardId, name) => { log.push({ method: 'createChecklist', args: [cardId, name] }); return makeChecklist({ idCard: cardId, name }); },
     addCheckItem: async (checklistId, name, checked) => { log.push({ method: 'addCheckItem', args: [checklistId, name, checked] }); return { id: 'ci1', name, state: 'incomplete', pos: 0 }; },
     cardComments: async (cardId, o) => { log.push({ method: 'cardComments', args: [cardId, o] }); return []; },
+    cardCloseActions: async (cardId) => { log.push({ method: 'cardCloseActions', args: [cardId] }); return []; },
+    cardListActions: async (cardId) => { log.push({ method: 'cardListActions', args: [cardId] }); return []; },
     boardComments: async (boardId, o) => { log.push({ method: 'boardComments', args: [boardId, o] }); return []; },
     moveCard: async (cardId, listId) => { log.push({ method: 'moveCard', args: [cardId, listId] }); return { id: cardId, name: '', desc: '', idList: listId, idBoard: 'board1', closed: false, pos: 0, shortUrl: 'https://trello.com/c/sample001' }; },
     member: async (idOrUsername) => { log.push({ method: 'member', args: [idOrUsername] }); return { id: 'u1', username: idOrUsername }; },
@@ -263,6 +266,16 @@ test('list outside scope throws ScopeError after lookup', async () => {
   const scoped = scopeClient(api, { boards: ['board1'] });
   await assert.rejects(() => scoped.list('list-other'), ScopeError);
   assert.equal(log.filter(c => c.method === 'list').length, 1);
+});
+
+test('listCards on a list from another board throws ScopeError', async () => {
+  const { api, log } = makeStub({
+    listResult: () => makeList({ id: 'list-other', idBoard: 'board-other' }),
+  });
+  const scoped = scopeClient(api, { boards: ['board1'] });
+  await assert.rejects(() => scoped.listCards('list-other'), ScopeError);
+  assert.equal(log.filter(c => c.method === 'list').length, 1, 'one lookup to check the board');
+  assert.equal(log.filter(c => c.method === 'listCards').length, 0, 'no listCards call after scope rejection');
 });
 
 test('checklist outside scope throws ScopeError after lookup of checklist then card', async () => {
@@ -486,6 +499,15 @@ test('cardComments on an in-scope card passes through', async () => {
   const scoped = scopeClient(api, { boards: ['board1'] });
   await scoped.cardComments('card1');
   assert.equal(log.filter((c) => c.method === 'cardComments').length, 1);
+});
+
+test('cardCloseActions: a foreign card throws ScopeError before the read; an in-scope card passes through', async () => {
+  const foreign = makeStub({ cardResult: () => makeCard({ id: 'card-other', idBoard: 'board-other' }) });
+  await assert.rejects(() => scopeClient(foreign.api, { boards: ['board1'] }).cardCloseActions('card-other'), ScopeError);
+  assert.equal(foreign.log.filter((c) => c.method === 'cardCloseActions').length, 0);
+  const own = makeStub({ cardResult: () => makeCard({ id: 'card1', idBoard: 'board1' }) });
+  await scopeClient(own.api, { boards: ['board1'] }).cardCloseActions('card1');
+  assert.equal(own.log.filter((c) => c.method === 'cardCloseActions').length, 1);
 });
 
 // --- boardComments: board-addressed, check before any request ----------------

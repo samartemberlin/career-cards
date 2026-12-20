@@ -19,6 +19,8 @@ export type ActionSpec = {
   usage: string;
   /** The help line: what the action tells the user. */
   about: string;
+  /** A confirm action whose handler answers with its own dry run and proposal, and acts only once confirmed. */
+  dryRun?: true;
 };
 
 export const COMPANY_TOPICS = ['about', 'openings', 'locations', 'news', 'reputation'] as const;
@@ -62,6 +64,11 @@ export const CATALOGUE: ActionSpec[] = [
   simple('refresh_board', ['refresh'], 'code', 'moves cards whose posting closed to Closed.'),
   simple('show_last_run', ['last'], 'code', 'a summary of the latest run, with a link.'),
   { ...simple('start_run', ['run'], 'code', 'starts a manual run.'), router: 'confirm' },
+  {
+    id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'auto',
+    args: NoArgs, textArgs: () => ({}), usage: 'refilter',
+    about: "re-applies your current Profiles to every run column: hides cards that no longer match, brings back ones it hid that match again.",
+  },
 ];
 
 const BUILTINS = new Map<string, 'help' | 'yes' | 'no'>([['help', 'help'], ['yes', 'yes'], ['no', 'no']]);

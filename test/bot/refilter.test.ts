@@ -1,0 +1,375 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createTrelloClient } from '../../src/trello/client.ts';
+import { scopeUserBoards } from '../../src/trello/scoped.ts';
+import type { UserBoards } from '../../src/trello/scoped.ts';
+import type { TMember } from '../../src/trello/api.ts';
+import type { CommandCtx } from '../../src/bot/handlers.ts';
+import { APPLY_BUDGET_MS, HANDLER_BUDGET_MS, PLAN_BUDGET_MS, refilterColumn } from '../../src/bot/refilter.ts';
+import {
+  MOVE_TO_IRRELEVANT_MARKER, moveMarker, parseMoveMarkerOrigin,
+  isMoveToIrrelevantMarker, movedToIrrelevantByBot, newestMoveMarker,
+} from '../../src/trello/refilter-marker.ts';
+import { jobCardDesc } from '../../src/trello/cards.ts';
+import type { UserConfig } from '../../src/config/schema.ts';
+import type { Compiled } from '../../src/compile/schema.ts';
+import type { RunStarter } from '../../src/serve/runs.ts';
+import { FakeTrello } from '../support/fake-trello.ts';
+import { fakeLlm, fakeLlmEnv } from '../support/fake-llm.ts';
+import type { CompileReply } from '../support/fake-llm.ts';
+import { testConfig } from '../support/user-config.ts';
+import { QUOTA_REPLY } from '../../src/bot/stages/call.ts';
+
+const BOARDS: UserBoards = { jobs: 'fa4e00000000000000000005', profiles: 'fa4e0000000000000000000c', system: 'fa4e0000000000000000000d' };
+const USER: TMember = { id: 'fa4e0000000000000000a001', username: 'usera' };
+const START = '2026-11-17T01:00:00.000Z';
+const COLUMN = 'Nov 17 · 01:00';
+
+const cfg: UserConfig = testConfig({
+  settings: {
+    timezone: 'UTC', providers: ['gemini'], scoring_cap: 150, min_score: 4,
+    linkedin: false, allowed_members: [], bot_keyword: '/bot',
+    caps: { model_per_day: 30, model_per_card_per_day: 8, research_per_day: 10, static_per_day: 100 },
+  },
+  dream: 'Looking for editor work.', cv: 'CV of Test Person', personalDetails: ['Test Person'],
+});
+
+const BERLIN_ONLY: Compiled = {
+  places: { anywhere: false, keep: ['Berlin'], drop: [] },
+  employment: { keep: ['full_time'], remote_only: [] },
+  linkedin_locations: [],
+  company_exclude: [], text_exclude: [], languages: {}, years_experience: null,
+  profiles: [{ name: 'Default', search_terms: ['editor'], title_include: ['editor'], title_exclude: [],
+    examples: [{ role: 'Content editor', score: 8 }, { role: 'Copywriter', score: 5 }, { role: 'Sales clerk', score: 1 }] }],
+  unused: [], problems: [],
+};
+const ANYWHERE: Compiled = { ...BERLIN_ONLY, places: { anywhere: true, keep: [], drop: [] } };
+
+const desc = (key: string, location: string, title = 'Editor') =>
+  jobCardDesc({ key, url: `https://jobs.example.com/${key}`, company: 'Acme', title, location, jd: 'Write and edit.' }).desc;
+
+async function setup(o: {
+  compile?: () => CompileReply;
+  starter?: RunStarter;
+  score?: (key: string) => number | 'quota' | 'bad';
+} = {}) {
+  const fake = new FakeTrello();
+  let compiled: CompileReply = BERLIN_ONLY;
+  const llm = fakeLlm({
+    score: o.score ?? (() => 7),
+    compile: o.compile ?? (() => compiled),
+  });
+  const raw = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const api = scopeUserBoards(raw, BOARDS);
+  const me = await api.me();
+
+  const runs = await raw.createList(BOARDS.system, 'Runs', 'bottom');
+  const status = await raw.createCard({ idList: runs.id, name: `✅ ${COLUMN} · scheduled · +3 cards`, desc: `Scanned 9\n\ncareer-cards-run: ${START} ok`, pos: 'top' });
+  const column = await raw.createList(BOARDS.jobs, COLUMN, 'bottom');
+  const toApply = await raw.createList(BOARDS.jobs, 'To apply', 'bottom');
+  const irrelevant = await raw.createList(BOARDS.jobs, 'Irrelevant', 'bottom');
+  const summary = await raw.createCard({ idList: column.id, name: 'ℹ️ Run · 3 new · 0 filtered · 0 deferred', desc: '**Scanned:** 9', pos: 'bottom' });
+  const card = (name: string, d: string, idList = column.id) => raw.createCard({ idList, name, desc: d, pos: 'bottom' });
+  const berlin = await card('7 · Acme — Editor', desc('k:berlin', 'Berlin'));
+  const munich = await card('6 · Acme — Editor', desc('k:munich', 'Munich'));
+
+  const ctx = (o2: { cardId?: string } = {}): CommandCtx => ({
+    api, boards: BOARDS, me, settings: cfg.settings,
+    action: { id: 'fa4e00000000000000000a11', authorId: USER.id, text: '/bot refilter', cardId: o2.cardId ?? status.id, boardId: BOARDS.system, date: new Date(), author: USER.username },
+    now: new Date('2026-11-17T12:00:00Z'),
+    config: async () => cfg,
+    starter: o.starter ?? { isRunning: async () => false, start: async () => {} },
+    net: { fetchJd: async () => null, checkOpen: async () => ({ verdict: 'open' as const, reason: 'live' }) },
+    log: () => {}, env: fakeLlmEnv, call: { fetchImpl: llm.fetchImpl, retries: 0 },
+    signal: new AbortController().signal, comments: [], researchCap: async () => null,
+  });
+  const run = (o2: Parameters<typeof ctx>[0] = {}) => refilterColumn(ctx(o2), {});
+  const inList = async (c: { id: string }) => (await raw.card(c.id)).idList;
+  return {
+    fake, raw, api, me, llm, ctx, run, status, column, toApply, irrelevant, summary, berlin, munich, card,
+    inList, loosen: () => { compiled = ANYWHERE; },
+  };
+}
+
+// --- refilter-marker unit tests ---
+
+test('moveMarker builds comment with machine line last', () => {
+  const text = moveMarker('PLACE_NOT_KEPT: "Munich"', 'listid123');
+  assert.ok(text.startsWith(`${MOVE_TO_IRRELEVANT_MARKER} · PLACE_NOT_KEPT: "Munich"`));
+  assert.ok(text.endsWith('\ncareer-cards-refilter: from=listid123'));
+});
+
+test('parseMoveMarkerOrigin extracts origin list id; returns null for unrelated text', () => {
+  const marker = moveMarker('X: "y"', 'list-abc');
+  assert.equal(parseMoveMarkerOrigin(marker), 'list-abc');
+  assert.equal(parseMoveMarkerOrigin('no machine line here'), null);
+  assert.equal(parseMoveMarkerOrigin('career-cards: hidden by re-filter · X: "y"'), null);
+});
+
+test('isMoveToIrrelevantMarker checks prefix', () => {
+  assert.ok(isMoveToIrrelevantMarker(moveMarker('X: "y"', 'l1')));
+  assert.equal(isMoveToIrrelevantMarker('career-cards: hidden by re-filter · X: "y"'), false);
+  assert.equal(isMoveToIrrelevantMarker(''), false);
+});
+
+test('newestMoveMarker returns null when newest bot refilter comment is not a move marker', () => {
+  const bot = 'bot1';
+  const other = 'other';
+  const comment = (text: string, id: string, idMemberCreator = bot) =>
+    ({ id, idMemberCreator, username: '', date: `2026-11-17T0${id}:00.000Z`, text, cardId: 'c1', boardId: 'b1' });
+  const marker = comment(moveMarker('X: "y"', 'L1'), '1');
+  // No refilter comments: null
+  assert.equal(newestMoveMarker([], bot), null);
+  // Only a move marker: found
+  assert.ok(newestMoveMarker([marker], bot) !== null);
+  // Newer non-refilter comment by bot: null (it's not a career-cards: comment, so the marker is still newest)
+  const nonMarker = comment('some user text', '2');
+  assert.ok(newestMoveMarker([marker, nonMarker], bot) !== null, 'non career-cards comment does not hide marker');
+  // Newest bot career-cards comment is not a move marker: null
+  const otherCcComment = comment('career-cards: some other action', '3');
+  assert.equal(newestMoveMarker([marker, otherCcComment], bot), null);
+  // Marker by another member: null
+  assert.equal(newestMoveMarker([comment(moveMarker('X: "y"', 'L1'), '1', other)], bot), null);
+});
+
+test('movedToIrrelevantByBot: true only when marker + bot list change into irrelevant after marker', () => {
+  const bot = 'bot1';
+  const other = 'other';
+  const markerDate = '2026-11-17T02:00:00.000Z';
+  const afterDate = '2026-11-17T02:00:01.000Z';
+  const beforeDate = '2026-11-17T01:59:00.000Z';
+  const markerComment = { id: 'c1', idMemberCreator: bot, username: '', date: markerDate, text: moveMarker('X: "y"', 'L-src'), cardId: 'c', boardId: 'b' };
+  const botMove = { id: 'a1', idMemberCreator: bot, date: afterDate, listAfterId: 'L-irr', listAfterName: 'Irrelevant' };
+  // Happy path
+  assert.ok(movedToIrrelevantByBot([markerComment], [botMove], bot, 'L-irr'));
+  // No move action: false
+  assert.equal(movedToIrrelevantByBot([markerComment], [], bot, 'L-irr'), false);
+  // Move by other member: false
+  assert.equal(movedToIrrelevantByBot([markerComment], [{ ...botMove, idMemberCreator: other }], bot, 'L-irr'), false);
+  // Move before marker: false
+  assert.equal(movedToIrrelevantByBot([markerComment], [{ ...botMove, date: beforeDate }], bot, 'L-irr'), false);
+  // Move into different list: false
+  assert.equal(movedToIrrelevantByBot([markerComment], [{ ...botMove, listAfterId: 'L-other' }], bot, 'L-irr'), false);
+  // No marker: false
+  assert.equal(movedToIrrelevantByBot([], [botMove], bot, 'L-irr'), false);
+});
+
+// --- refilterColumn integration tests ---
+
+test('budget constants are exported', () => {
+  assert.equal(typeof HANDLER_BUDGET_MS, 'number');
+  assert.equal(typeof APPLY_BUDGET_MS, 'number');
+  assert.equal(typeof PLAN_BUDGET_MS, 'number');
+});
+
+test('filter-failing card is moved to Irrelevant with comment, comment posted before move', async () => {
+  const s = await setup();
+  const r = await s.run();
+  // munich fails BERLIN_ONLY filter; berlin passes
+  assert.equal(r.proposal, undefined, 'no proposal: acts immediately');
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich in Irrelevant');
+  assert.equal(await s.inList(s.berlin), s.column.id, 'berlin stays in run column');
+  assert.equal(await s.inList(s.summary), s.column.id, 'summary stays');
+  const comments = s.fake.commentsOn(s.munich.id);
+  assert.equal(comments.length, 1);
+  assert.ok(comments[0]!.startsWith(MOVE_TO_IRRELEVANT_MARKER), 'comment starts with marker prefix');
+  assert.ok(comments[0]!.includes('PLACE_NOT_KEPT'), 'comment includes rule id');
+  assert.ok(comments[0]!.includes('\ncareer-cards-refilter: from='), 'comment has machine line with origin list');
+  assert.ok(comments[0]!.endsWith(s.column.id), 'machine line records origin list id');
+  // Comment posted before move: POST then PUT
+  const writes = s.fake.requests.filter((q) => q.method !== 'GET' && q.path.includes(s.munich.id));
+  assert.deepEqual(writes.map((q) => q.method), ['POST', 'PUT'], 'comment (POST) before move (PUT)');
+});
+
+test('reply shows per-list counts and rule', async () => {
+  const s = await setup();
+  const r = await s.run();
+  assert.match(r.text, new RegExp(`${COLUMN}: out 1`));
+  assert.match(r.text, /location not in your places/);
+  assert.match(r.text, /Munich/);
+});
+
+test('summary card is never moved', async () => {
+  const s = await setup();
+  await s.run();
+  assert.equal(await s.inList(s.summary), s.column.id);
+  assert.deepEqual(s.fake.commentsOn(s.summary.id), []);
+});
+
+test('no change: returns nothing-to-change', async () => {
+  const s = await setup();
+  s.loosen();
+  const r = await s.run();
+  assert.equal(r.text, 'Nothing to change.');
+});
+
+test('To apply card is included in scope', async () => {
+  const s = await setup();
+  const toApplyCard = await s.card('6 · Acme — Editor', desc('k:munich-ta', 'Munich'), s.toApply.id);
+  const r = await s.run();
+  assert.equal(await s.inList(toApplyCard), s.irrelevant.id, 'To apply card moved to Irrelevant');
+  assert.match(r.text, /To apply: out 1/);
+});
+
+test('card moved to Irrelevant by bot moves back when it passes again', async () => {
+  const s = await setup();
+  // First run: move munich to Irrelevant.
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+  // Loosen filter and run again: munich passes, comes back.
+  s.loosen();
+  const r = await s.run();
+  assert.equal(await s.inList(s.munich), s.column.id, 'munich restored to origin list');
+  assert.match(r.text, new RegExp(`${COLUMN}: back 1`));
+});
+
+test('card in Irrelevant not moved by bot stays there', async () => {
+  const s = await setup();
+  s.loosen();
+  // Manually put a card in Irrelevant without a bot comment.
+  const foreign = await s.card('5 · Acme — Editor', desc('k:foreign', 'Berlin'), s.irrelevant.id);
+  const r = await s.run();
+  assert.equal(await s.inList(foreign), s.irrelevant.id, 'user-moved card stays in Irrelevant');
+  assert.deepEqual(s.fake.commentsOn(foreign.id), []);
+});
+
+test('score-based rejection: card passing filter but score < min_score moved to Irrelevant', async () => {
+  // LLM returns score 2 (below min_score 4) for berlin.
+  const s = await setup({ score: (key) => key.includes('berlin') ? 2 : 7 });
+  s.loosen(); // No filter rejects, only score
+  const r = await s.run();
+  assert.equal(await s.inList(s.berlin), s.irrelevant.id, 'berlin moved out due to score');
+  assert.match(r.text, /score below your minimum/);
+  const comments = s.fake.commentsOn(s.berlin.id);
+  assert.ok(comments[0]!.includes('SCORE_BELOW_MIN'), 'score-based reason in comment');
+});
+
+test('score-based no-restore: card passing filter but score < min_score stays in Irrelevant', async () => {
+  const s = await setup();
+  // Move munich to Irrelevant first.
+  await s.run();
+  // Now loosen filter but score < min_score for munich.
+  s.loosen();
+  const lowScoreSetup = await setup({ score: (key) => key.includes('munich') ? 2 : 7 });
+  // Reuse the low-score LLM for the restore check.
+  const ctxWithLowScore = { ...s.ctx(), call: { fetchImpl: lowScoreSetup.llm.fetchImpl, retries: 0 } };
+  const compiled2 = { ...ANYWHERE };
+  const r = await refilterColumn(ctxWithLowScore, {});
+  // munich passes filter but score 2 < 4, stays in Irrelevant
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+});
+
+test('trigger from non-Jobs non-Runs-status card returns WHERE reply', async () => {
+  const s = await setup();
+  const settingsList = await s.raw.createList(BOARDS.system, 'Config', 'bottom');
+  const systemCard = await s.raw.createCard({ idList: settingsList.id, name: 'Settings', desc: '', pos: 'bottom' });
+  const r = await s.run({ cardId: systemCard.id });
+  assert.match(r.text, /works on any card on the Jobs board/);
+  assert.equal(r.uncounted, true);
+  assert.equal(s.llm.requests.length, 0, 'no model call for WHERE reply');
+});
+
+test('run is active: refuses without changing anything', async () => {
+  const starter: RunStarter = {
+    isRunning: async () => true,
+    start: async () => { throw new Error('no start'); },
+  };
+  const s = await setup({ starter });
+  const r = await s.run();
+  assert.match(r.text, /A run is in progress/);
+  assert.equal(await s.inList(s.munich), s.column.id);
+  assert.equal(s.llm.requests.length, 0);
+});
+
+test('all run columns closed: returns no-columns reply', async () => {
+  const s = await setup();
+  await s.raw.setListClosed(s.column.id, true);
+  const r = await s.run();
+  assert.equal(r.text, 'No open run columns found on the Jobs board.');
+});
+
+test('compile unavailable: returns quota reply', async () => {
+  const s = await setup({ compile: () => 'quota' });
+  const r = await s.run();
+  assert.equal(r.text, QUOTA_REPLY);
+  assert.equal(await s.inList(s.munich), s.column.id);
+});
+
+test('two run columns: both scanned, reply shows each', async () => {
+  const s = await setup();
+  const col2 = await s.raw.createList(BOARDS.jobs, 'Nov 18 · 09:00', 'bottom');
+  const munich2 = await s.card('5 · Acme — Marketer', desc('k:munich2', 'Munich'), col2.id);
+  await s.raw.createCard({ idList: col2.id, name: 'ℹ️ Run · 1 new', desc: '**Scanned:** 1', pos: 'bottom' });
+  const r = await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+  assert.equal(await s.inList(munich2), s.irrelevant.id);
+  assert.match(r.text, new RegExp(`${COLUMN}`));
+  assert.match(r.text, /Nov 18/);
+});
+
+test('race: card moved to another list between plan and apply — not moved to Irrelevant', async () => {
+  const s = await setup();
+  const realCard = s.api.card;
+  (s.api as unknown as Record<string, unknown>).card = async (id: string) => {
+    const c = await (realCard as (id: string) => Promise<{ closed: boolean; idList: string; idBoard: string; name: string; id: string; desc: string; pos: number; shortUrl: string }>)(id);
+    return id === s.munich.id ? { ...c, idList: s.toApply.id } : c;
+  };
+  try {
+    const r = await s.run();
+    assert.equal(await s.inList(s.munich), s.column.id, 'not moved: idList mismatch on re-read');
+    assert.deepEqual(s.fake.commentsOn(s.munich.id), []);
+  } finally {
+    (s.api as unknown as Record<string, unknown>).card = realCard;
+  }
+});
+
+test('trigger from a Jobs board card is valid', async () => {
+  const s = await setup();
+  const r = await s.run({ cardId: s.berlin.id });
+  // Should run normally, berlin passes, munich fails.
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+});
+
+test('trigger from the ℹ️ Run status card is valid', async () => {
+  const s = await setup();
+  const r = await s.run({ cardId: s.summary.id });
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+});
+
+test('card in Irrelevant moved back only to its recorded origin list', async () => {
+  const s = await setup();
+  // Move munich to Irrelevant.
+  await s.run();
+  const marker = s.fake.commentsOn(s.munich.id)[0]!;
+  const originListId = parseMoveMarkerOrigin(marker);
+  assert.equal(originListId, s.column.id, 'origin list recorded in marker');
+  // After loosening, run again: munich goes back to column, not to toApply or Irrelevant.
+  s.loosen();
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.column.id);
+});
+
+test('planning budget partial: reply mentions partial scan', async () => {
+  const s = await setup();
+  const col2 = await s.raw.createList(BOARDS.jobs, 'Nov 18 · 09:00', 'bottom');
+  await s.card('5 · Acme — Marketer', desc('k:munich-col2', 'Munich'), col2.id);
+
+  let firstListDone = false;
+  const baseNow = Date.now();
+  const realNow = Date.now;
+  const realListCards = s.api.listCards;
+  (s.api as unknown as Record<string, unknown>).listCards = async (id: string) => {
+    const result = await (realListCards as (id: string) => Promise<unknown>)(id);
+    firstListDone = true;
+    return result;
+  };
+  Date.now = () => firstListDone ? baseNow + PLAN_BUDGET_MS + 1 : baseNow;
+
+  try {
+    const r = await s.run();
+    assert.match(r.text, /not fully scanned.*run.*refilter.*again/si);
+  } finally {
+    Date.now = realNow;
+    (s.api as unknown as Record<string, unknown>).listCards = realListCards;
+  }
+});
