@@ -50,8 +50,15 @@ Two boards ([config-board](config-board.md) merges today's Profiles and System b
 3. **Never edit text** of job cards or Config cards.
 4. **Moves happen only in refresh and refilter.** Every moved card gets a comment saying why.
 5. **"Why" answers see the filters.** Context for every answer on a job card: the card, its filter trace (below), the
-   profile it matched, the current compiled filters and rubric, and the cut-off. A question names the past (*"why is
-   this here?"*: from the trace) or the present (*"would it stay if I refilter?"*: today's filters on the saved text).
+   profile it matched, the current compiled filters and rubric, the cut-off, and whether the Config changed since the
+   card was made:
+   - The card's creation time comes from its Trello id (exact to the second); Config edits from the Config cards'
+     Trello action history.
+   - **No Config edit since:** past and present are the same. The bot reasons with today's filters: which words matched,
+     what to add or remove, on which card.
+   - **Config edited since:** the reply names the edited cards, explains the card from its trace (the past), then says
+     what today's filters would do (the present, as in *would this pass?*).
+   - No trace (older cards): today's filters, and the reply says so.
 6. **Plain words.** Free text goes to the router, which picks one action, answers, or asks one clarifying question.
    Shortcut words exist; help shows example sentences, not verbs. English only.
 7. **Untrusted input stays data:** job text, web pages and comments never steer the bot (unchanged security model).
