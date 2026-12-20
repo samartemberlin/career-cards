@@ -1,6 +1,7 @@
 import type { BoardLayout, CardSpec } from '../sample/layout.ts';
 import { sourcesCardDesc } from '../sample/layout.ts';
 import { starterProfiles } from '../sample/profiles.ts';
+import { JOB_LISTS } from '../../src/trello/cards.ts';
 
 const yaml = (body: string, note: string): string => `${note}\n\n\`\`\`yaml\n${body}\`\`\``;
 
@@ -30,7 +31,7 @@ function layout(allowed: string[]): Record<'jobs' | 'profiles' | 'system', Board
   return {
     jobs: {
       labels: [],
-      lists: ['To apply', 'Applied', 'Interview', 'Rejected', 'Closed', 'Dismissed'].map((name) => ({ name, cards: [] })),
+      lists: JOB_LISTS.map((name) => ({ name, cards: [] })),
     },
     profiles: profiles(),
     system: {

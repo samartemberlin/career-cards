@@ -39,5 +39,6 @@ export function readOnlyClient(api: BotApi): BotApi {
     createCard: (_c) => deny('createCard'),
     createList: (_boardId, _name, _pos) => deny('createList'),
     createLabel: (_boardId, _name, _color) => deny('createLabel'),
+    moveCard: (_cardId, _listId) => deny('moveCard'),
   };
 }

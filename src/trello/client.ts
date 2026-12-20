@@ -295,6 +295,11 @@ export function createTrelloClient(o: {
       schema: TCardSchema,
     }),
 
+    moveCard: (cardId, listId) => call('PUT', `/cards/${cardId}`, {
+      body: { idList: listId },
+      schema: TCardSchema,
+    }),
+
     comment: (cardId, text) => call('POST', `/cards/${cardId}/actions/comments`, {
       body: { text },
       schema: z.object({ id: z.string() }).strip(),

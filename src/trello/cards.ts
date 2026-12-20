@@ -3,6 +3,9 @@ import type { Job } from '../pipeline/keys.ts';
 import type { Facts } from '../pipeline/facts.ts';
 
 export const TITLE_MAX = 90; // what fits on a card in the board view without wrapping to five lines
+
+/** The standard Jobs board lists, in display order. */
+export const JOB_LISTS = ['To apply', 'Applied', 'Interview', 'Rejected', 'Closed', 'Irrelevant'] as const;
 export const DESC_LIMIT = 16384;
 
 // --- title helpers -------------------------------------------------------

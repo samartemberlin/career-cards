@@ -24,6 +24,7 @@ const WRITE_METHODS = [
   'createCard',
   'createList',
   'createLabel',
+  'moveCard',
 ] as const;
 
 test('readOnlyClient: every write method throws DryRunWriteError and FakeTrello sees no request', async () => {
@@ -53,6 +54,7 @@ test('readOnlyClient: every write method throws DryRunWriteError and FakeTrello 
     ['createCard', () => roApi.createCard({ idList: jobsListId, name: 'Job', desc: '', pos: 'bottom' })],
     ['createList', () => roApi.createList(jobsBid, 'New list', 'bottom')],
     ['createLabel', () => roApi.createLabel(jobsBid, 'Tag', 'blue')],
+    ['moveCard', () => roApi.moveCard(existingCardId, jobsListId)],
   ];
 
   for (const [method, fn] of calls) {

@@ -136,7 +136,7 @@ export const LAYOUT: Record<SampleBoard, BoardLayout> = {
       { name: 'Interview', cards: [] },
       { name: 'Rejected', cards: [] },
       { name: 'Closed', cards: [] },
-      { name: 'Dismissed', cards: [] },
+      { name: 'Irrelevant', cards: [] },
       { name: OLD_RUN_COLUMN, cards: range(1, FILLER_COUNT).map(fillerCard), closed: true },
     ],
   },

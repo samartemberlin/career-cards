@@ -80,6 +80,7 @@ function makeStub(opts: StubOpts = {}): { api: TrelloApi; log: CallLog } {
     addCheckItem: async (checklistId, name, checked) => { log.push({ method: 'addCheckItem', args: [checklistId, name, checked] }); return { id: 'ci1', name, state: 'incomplete', pos: 0 }; },
     cardComments: async (cardId, o) => { log.push({ method: 'cardComments', args: [cardId, o] }); return []; },
     boardComments: async (boardId, o) => { log.push({ method: 'boardComments', args: [boardId, o] }); return []; },
+    moveCard: async (cardId, listId) => { log.push({ method: 'moveCard', args: [cardId, listId] }); return { id: cardId, name: '', desc: '', idList: listId, idBoard: 'board1', closed: false, pos: 0, shortUrl: 'https://trello.com/c/sample001' }; },
     member: async (idOrUsername) => { log.push({ method: 'member', args: [idOrUsername] }); return { id: 'u1', username: idOrUsername }; },
     addBoardMember: async (boardId, memberId) => { log.push({ method: 'addBoardMember', args: [boardId, memberId] }); },
     createWebhook: async (idModel, callbackURL, description) => { log.push({ method: 'createWebhook', args: [idModel, callbackURL, description] }); return { id: 'wh1' }; },
@@ -540,3 +541,77 @@ test('member is a read and passes through without a scope check', async () => {
   assert.equal(result.username, 'alice');
   assert.equal(log.filter((c) => c.method === 'member').length, 1);
 });
+
+// --- moveCard guard ----------------------------------------------------------
+
+function makeMoveSetup(opts: {
+  cardBoard?: string;
+  listBoard?: string;
+  listName?: string;
+  jobsBoard?: string;
+}) {
+  const cardBoard = opts.cardBoard ?? JOBS_BOARD;
+  const listBoard = opts.listBoard ?? JOBS_BOARD;
+  const listName = opts.listName ?? 'Closed';
+  const { api, log } = makeStub({
+    cardResult: () => makeCard({ id: 'card1', idBoard: cardBoard }),
+    listResult: () => makeList({ id: 'list1', name: listName, idBoard: listBoard }),
+  });
+  const scope = {
+    boards: [JOBS_BOARD, PROFILES_BOARD],
+    ...(opts.jobsBoard !== undefined ? { jobsBoard: opts.jobsBoard } : {}),
+  };
+  return { api, log, scoped: scopeClient(api, scope) };
+}
+
+test('moveCard to Closed on the Jobs board passes', async () => {
+  const { scoped, log } = makeMoveSetup({ jobsBoard: JOBS_BOARD, listName: 'Closed' });
+  await scoped.moveCard('card1', 'list1');
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 1);
+});
+
+test('moveCard to Irrelevant on the Jobs board passes', async () => {
+  const { scoped, log } = makeMoveSetup({ jobsBoard: JOBS_BOARD, listName: 'Irrelevant' });
+  await scoped.moveCard('card1', 'list1');
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 1);
+});
+
+test('moveCard to To apply (restore) on the Jobs board passes', async () => {
+  const { scoped, log } = makeMoveSetup({ jobsBoard: JOBS_BOARD, listName: 'To apply' });
+  await scoped.moveCard('card1', 'list1');
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 1);
+});
+
+test('moveCard to a run column (isRunColumnName) on the Jobs board passes', async () => {
+  const { scoped, log } = makeMoveSetup({ jobsBoard: JOBS_BOARD, listName: 'Nov 10 · 01:00' });
+  await scoped.moveCard('card1', 'list1');
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 1);
+});
+
+test('moveCard to Applied on the Jobs board throws ScopeError before any write', async () => {
+  const { scoped, log } = makeMoveSetup({ jobsBoard: JOBS_BOARD, listName: 'Applied' });
+  await assert.rejects(() => scoped.moveCard('card1', 'list1'), ScopeError);
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 0, 'no write when guard rejects');
+});
+
+test('moveCard to a list on another board throws ScopeError before any write', async () => {
+  const { api, log } = makeStub({
+    cardResult: () => makeCard({ id: 'card1', idBoard: JOBS_BOARD }),
+    listResult: () => makeList({ id: 'list-other', name: 'Closed', idBoard: 'other-board' }),
+  });
+  const scoped = scopeClient(api, { boards: [JOBS_BOARD, PROFILES_BOARD, 'other-board'], jobsBoard: JOBS_BOARD });
+  await assert.rejects(() => scoped.moveCard('card1', 'list-other'), ScopeError);
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 0);
+});
+
+test('moveCard does fresh lookups: card and list are looked up, then the write fires', async () => {
+  const { scoped, log } = makeMoveSetup({ jobsBoard: JOBS_BOARD, listName: 'Closed' });
+  await scoped.moveCard('card1', 'list1');
+  const cardLookups = log.filter((c) => c.method === 'card');
+  const listLookups = log.filter((c) => c.method === 'list');
+  const moves = log.filter((c) => c.method === 'moveCard');
+  assert.equal(cardLookups.length, 1, 'one card lookup');
+  assert.equal(listLookups.length, 1, 'one list lookup');
+  assert.equal(moves.length, 1, 'one write');
+  assert.ok(cardLookups[0]! && log.indexOf(cardLookups[0]!) < log.indexOf(moves[0]!), 'lookup before write');
+});;

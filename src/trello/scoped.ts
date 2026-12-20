@@ -1,11 +1,13 @@
 // Scope guard for TrelloApi: restricts all calls to an allow-listed set of boards
 // and prevents any write that would touch a list named "Originals" on the Profiles board.
+// moveCard is additionally restricted to the Jobs board and a fixed set of target list names.
 //
 // Security boundary: the bot token can see boards belonging to other users.
 // Every call that takes a board id is checked before any network request is made.
 // Id-addressed reads (card, list, checklist) do one lookup to verify the board.
 // Every write does a fresh lookup (never cached) so a card moved into Originals is caught.
 import type { BotApi, TrelloApi, TCardWithList, TList } from './api.ts';
+import { isRunColumnName } from './cards.ts';
 
 export class ScopeError extends Error {
   readonly target: string;
@@ -55,6 +57,8 @@ export type Scope = {
   boards: string[];
   /** If set, writes into any list named "Originals" on this board are blocked. */
   profilesBoard?: string;
+  /** If set, moveCard requires both card and target to be on this board. */
+  jobsBoard?: string;
 };
 
 /** The three boards that make up a user's career-cards workspace. */
@@ -146,6 +150,28 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
       assertBoard(c.idBoard);
       assertNotOriginals(c, cardId);
       return api.setCardClosed(cardId, closed);
+    },
+
+    moveCard: async (cardId, listId) => {
+      // Fresh lookups: never cached.
+      const c = await api.card(cardId);
+      assertBoard(c.idBoard);
+      const l = await api.list(listId);
+      assertBoard(l.idBoard);
+
+      // Both must be on the Jobs board when known.
+      if (scope.jobsBoard !== undefined) {
+        if (c.idBoard !== scope.jobsBoard) throw new ScopeError(c.idBoard);
+        if (l.idBoard !== scope.jobsBoard) throw new ScopeError(l.idBoard);
+      }
+
+      // Target list name guard: only Closed, Irrelevant, run columns, or To apply (restore).
+      const name = l.name.trim();
+      if (name !== 'Closed' && name !== 'Irrelevant' && name !== 'To apply' && !isRunColumnName(name)) {
+        throw new ScopeError(listId);
+      }
+
+      return api.moveCard(cardId, listId);
     },
 
     comment: async (cardId, text) => {
@@ -245,6 +271,7 @@ export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
     },
 
     archiveCard: (cardId) => inner.setCardClosed(cardId, true),
+    moveCard: (cardId, listId) => inner.moveCard(cardId, listId),
 
     cardComments: (cardId, o) => inner.cardComments(cardId, o),
     boardComments: (boardId, o) => inner.boardComments(boardId, o),
@@ -259,5 +286,6 @@ export function scopeUserBoards(api: TrelloApi, boards: UserBoards): BotApi {
   return scopeBotClient(api, {
     boards: [boards.jobs, boards.profiles, boards.system],
     profilesBoard: boards.profiles,
+    jobsBoard: boards.jobs,
   });
 }

@@ -411,13 +411,22 @@ export class FakeTrello {
           this._cards.set(card.id, updated);
           return ok(this._cardBody(updated, false));
         }
-        // The bot never edits a card: archiving is the only change it may send, so anything else fails the test.
-        if (Object.keys(body).some((k) => k !== 'closed') || typeof body.closed !== 'boolean') {
-          return new Response('the bot never edits a card', { status: 400 });
+        // moveCard: { idList }
+        if (Object.keys(body).length === 1 && typeof body.idList === 'string') {
+          const targetList = this._lists.get(body.idList);
+          if (!targetList) return notFound();
+          const updated = { ...card, idList: body.idList, idBoard: targetList.idBoard };
+          this._cards.set(card.id, updated);
+          return ok(this._cardBody(updated, false));
         }
-        const updated = { ...card, closed: body.closed };
-        this._cards.set(card.id, updated);
-        return ok(this._cardBody(updated, false));
+        // archiveCard: { closed }
+        if (Object.keys(body).length === 1 && typeof body.closed === 'boolean') {
+          const updated = { ...card, closed: body.closed };
+          this._cards.set(card.id, updated);
+          return ok(this._cardBody(updated, false));
+        }
+        // The bot never edits a card any other way.
+        return new Response('the bot never edits a card', { status: 400 });
       }
     }
 

@@ -76,6 +76,7 @@ function makeApi(actionFn: (id: string) => Promise<unknown>): { api: BotApi; wri
     createLabel: recordWrite('createLabel'), createList: recordWrite('createList'),
     comment: recordWrite('comment'), createCard: recordWrite('createCard'),
     archiveCard: recordWrite('archiveCard'), attachText: recordWrite('attachText'),
+    moveCard: recordWrite('moveCard'),
   } as BotApi;
   return { api, writeCalls };
 }
