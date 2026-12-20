@@ -117,16 +117,13 @@ test('capClassOf maps every catalogue row', () => {
   for (const spec of CATALOGUE) byStage[spec.id] = capClassOf(spec);
 
   assert.deepEqual(byStage, {
-    check_open:       'static',
-    check_legit:      'model',
+    check_posting:    'model',
     apply_needs:      'model',
     explain_fit:      'model',
     cv_tips:          'model',
-    job_deep_dive:    'research',
     company_research: 'research',
     explain_filter:   'model',
     record_feedback:  'static',
-    check_card:       'model',
     show_last_run:    'static',
     start_run:        'static',
   });

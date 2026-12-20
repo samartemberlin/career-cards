@@ -30,18 +30,18 @@ run:  lock → config cards → compile cards → job keys → scan → dedup �
 
 ## Stage and security model
 
-No stage gets untrusted content, private data and a way out at once. Stage runners: [router.ts](../src/bot/router.ts), [reader.ts](../src/bot/stages/reader.ts), [advisor.ts](../src/bot/stages/advisor.ts), [researcher.ts](../src/bot/stages/researcher.ts) with [tool-log.ts](../src/bot/stages/tool-log.ts) (used by [company.ts](../src/bot/stages/company.ts) and [deep.ts](../src/bot/stages/deep.ts)).
+No stage gets untrusted content, private data and a way out at once. Stage runners: [router.ts](../src/bot/router.ts), [reader.ts](../src/bot/stages/reader.ts), [advisor.ts](../src/bot/stages/advisor.ts), [researcher.ts](../src/bot/stages/researcher.ts) with [tool-log.ts](../src/bot/stages/tool-log.ts) (used by [company.ts](../src/bot/stages/company.ts)).
 
 | Stage | Inputs | Tools | Private data | Network |
 |---|---|---|---|---|
 | router | request; conversation, card text (untrusted); masked profile; catalogue | none | masked | none |
 | reader | job text (untrusted) | none | none | none |
-| advisor | job text (untrusted), masked profile; for `deep`, research (untrusted) | none | masked | none |
+| advisor | job text (untrusted), masked profile | none | masked | none |
 | researcher | company, job title, posting URL, topic | web search; pages only through [`fetch_page`](../src/net/fetch-tool.ts) | none | public addresses only |
 | compile | Profiles cards (the user's own words) | none | masked | none |
-| code | the action's typed args | Trello, page fetch for `open` | as needed | `open`: posting URL only, no private addresses |
+| code | the action's typed args | Trello, page fetch for `check` | as needed | `check`: posting URL only, no private addresses |
 
-- Stage output is posted, never fed to the router or a stage with tools; the one chain is researcher → advisor (`deep`).
+- Stage output is posted, never fed to the router or a stage with tools.
 - `confirm` actions picked by the router run only after a human `@bot yes`.
 - Replies keep only links from the card, the user's boards, or pages the stage fetched; they are masked too.
 - Signed webhooks (HMAC-SHA1 of body + callback URL, constant-time); `/trigger/run` checks a secret; boards must be private.

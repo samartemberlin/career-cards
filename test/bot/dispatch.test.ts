@@ -149,14 +149,14 @@ test('@samplebot run while a run is in progress → busy, no start', async () =>
 
 test('a catalogued verb with no handler → `<verb>` isn\'t available yet.', async () => {
   const s = await ready(setup());
-  const saved = HANDLERS.job_deep_dive;
-  delete HANDLERS.job_deep_dive;
+  const saved = HANDLERS.company_research;
+  delete HANDLERS.company_research;
   try {
-    const { posted } = await say(s, '@samplebot deep');
-    assert.equal(body(posted[0]!), "`deep` isn't available yet.");
+    const { posted } = await say(s, '@samplebot company');
+    assert.equal(body(posted[0]!), "`company` isn't available yet.");
     assert.equal(markerOf(posted[0]!).cls, 'research');
   } finally {
-    HANDLERS.job_deep_dive = saved;
+    HANDLERS.company_research = saved;
   }
 });
 
@@ -641,7 +641,7 @@ test('a reply that fails masking posts the constant line, counted', async () => 
   assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).model, 1);
 });
 
-test('@samplebot legit on a job card posts one model-class reply', async () => {
+test('@samplebot check on a job card posts one model-class reply', async () => {
   const s = await ready(setup());
   const m = fakeModel(() => JSON.stringify({
     tier: 'proceed_with_caution',
@@ -650,14 +650,19 @@ test('@samplebot legit on a job card posts one model-class reply', async () => {
   }));
   s.deps.env = { ...s.deps.env, PATH: '/usr/bin', HOME: '/home/app', CLAUDE_CODE_OAUTH_TOKEN: 'tok-claude-0000', LLM_RPM: '0' };
   s.deps.call = m.call;
-  const { a, posted } = await say(s, '@samplebot legit');
+  const { a, posted } = await say(s, '@samplebot check');
   assert.equal(m.calls.length, 1);
   assert.equal(m.calls[0]!.stage, 'reader/legit');
   assert.equal(posted.length, 1);
-  const lines = body(posted[0]!).split('\n');
-  assert.equal(lines[0], 'Mixed signals: proceed with caution');
-  assert.equal(lines[1], '- ✅ Freshness: Posted ten days ago.');
-  assert.equal(lines.at(-1), 'A common role.');
+  const replyBody = body(posted[0]!);
+  const lines = replyBody.split('\n');
+  // check prepends the liveness line (checkOpen returns verdict:'unknown' in setup)
+  assert.match(lines[0]!, /^Couldn't verify if still open:.*Check it yourself:/);
+  assert.equal(lines[2], 'Mixed signals: proceed with caution');
+  assert.equal(lines[3], '- ✅ Freshness: Posted ten days ago.');
+  // 'A common role.' precedes the Links footer added for the self-check link.
+  const mainText = replyBody.split('\n\nLinks:\n')[0]!;
+  assert.equal(mainText.split('\n').at(-1), 'A common role.');
   assert.deepEqual(markerOf(posted[0]!), { actionId: a.id, cls: 'model' });
   assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).model, 1);
 });

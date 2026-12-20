@@ -23,7 +23,6 @@ import type { RunTrigger } from '../../src/run/stats.ts';
 import { FakeTrello } from '../support/fake-trello.ts';
 import { commentWebhook } from '../support/webhook.ts';
 import { fakeModel } from '../support/fake-model.ts';
-import { withWeb } from '../support/fake-research.ts';
 import type { Recording } from '../../tools/sample/scrub.ts';
 import { useSampleConfig } from '../support/seed-layout.ts';
 import { LAYOUT } from '../../tools/sample/layout.ts';
@@ -87,7 +86,7 @@ test('router prompt: no profile on a System card', () => {
 test('catalogueForPrompt gives each action its args shape', () => {
   const lines = catalogueForPrompt().split('\n');
   assert.equal(lines.length, CATALOGUE.length);
-  assert.match(catalogueForPrompt(), /^- check_open \(router: auto\) args \{\}: /m);
+  assert.match(catalogueForPrompt(), /^- check_posting \(router: auto\) args \{\}: /m);
   assert.match(catalogueForPrompt(), /^- company_research \(router: auto\) args \{"topic": one of about\|openings\|locations\|news\|reputation\}/m);
   assert.match(catalogueForPrompt(), /^- explain_filter \(router: auto\) args \{"link": an http\(s\) URL\}/m);
   assert.match(catalogueForPrompt(), /^- record_feedback \(router: confirm\) args \{"text": 1–2000 chars\}/m);
@@ -378,9 +377,14 @@ test('router: an empty reply field in the JSON answer gives SORRY_REPLY', async 
 });
 
 test('SORRY_REPLY is friendly and lists the registered verbs', () => {
-  assert.match(SORRY_REPLY(), /^Sorry, I couldn't work that out\./);
-  assert.match(SORRY_REPLY(), /"why does this job match me\?"/);
-  assert.match(SORRY_REPLY(), /open, legit, needs, fit, cv, deep, company, why, feedback, check, last, run/);
+  const reply = SORRY_REPLY();
+  assert.match(reply, /^Sorry, I couldn't work that out\./);
+  assert.match(reply, /"why does this job match me\?"/);
+  // Remaining verbs (no old open/legit/deep).
+  assert.ok(reply.includes('check'), `missing 'check': ${reply}`);
+  assert.ok(reply.includes('needs'), `missing 'needs': ${reply}`);
+  assert.ok(!reply.includes('legit'), `'legit' should be gone: ${reply}`);
+  assert.ok(!reply.includes('deep'), `'deep' should be gone: ${reply}`);
 });
 
 test('over the model cap: the refusal line and no model call', async () => {
@@ -420,51 +424,6 @@ test('a router-picked researcher action runs its handler and counts as research'
   }
 });
 
-test('@samplebot deep runs researcher then advisor, counted once as research, footer links kept', async () => {
-  const s = await setup((stage) => {
-    if (stage !== 'advisor/deep') throw new Error(`unexpected stage ${stage}`);
-    return JSON.stringify({ fit: 'F', angle: 'A', risks: [], questions: [] });
-  });
-  const page = 'https://acme.example/about';
-  const m = withWeb(s.m, () => ({
-    fetches: [{ url: page, ok: true }],
-    answer: { summary: 'S', points: [{ section: 'Day to day', text: 'T', source: page }] },
-  }));
-  s.deps.call = m.call;
-  s.deps.env = { ...s.deps.env, CLAUDE_RPM: '0' };
-  s.deps.net = { ...s.deps.net, urlGuard: { lookup: async () => [{ address: '203.0.113.7', family: 4 }] } };
-  const before = await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW });
-  const { a, posted } = await say(s, '@samplebot deep');
-  assert.deepEqual(m.calls.map((c) => c.stage), ['researcher/deep', 'advisor/deep']);
-  assert.equal(posted.length, 1);
-  assert.match(body(posted[0]!), /\nfrom the web, unverified, sources: \[link 1\]\n\nLinks:\nlink 1: <https:\/\/acme\.example\/about>/);
-  assert.doesNotMatch(body(posted[0]!), /link removed/);
-  assert.deepEqual(parseMarker(posted[0]!), { actionId: a.id, cls: 'research' });
-  const after = await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW });
-  assert.deepEqual([after.model - before.model, after.research - before.research], [0, 1]);
-});
-
-test('a router-picked deep counts once as research', async () => {
-  const s = await setup((stage) => stage === 'router'
-    ? JSON.stringify({ reply: 'x', action: { id: 'job_deep_dive', args: {} } })
-    : JSON.stringify({ fit: 'F', angle: 'A', risks: [], questions: [] }));
-  const page = 'https://acme.example/about';
-  const m = withWeb(s.m, () => ({
-    fetches: [{ url: page, ok: true }],
-    answer: { summary: 'S', points: [{ section: 'Day to day', text: 'T', source: page }] },
-  }));
-  s.deps.call = m.call;
-  s.deps.env = { ...s.deps.env, CLAUDE_RPM: '0' };
-  s.deps.net = { ...s.deps.net, urlGuard: { lookup: async () => [{ address: '203.0.113.7', family: 4 }] } };
-  const before = await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW });
-  const { a, posted } = await say(s, '@samplebot tell me everything about this role');
-  assert.deepEqual(m.calls.map((c) => c.stage), ['router', 'researcher/deep', 'advisor/deep']);
-  assert.equal(posted.length, 1);
-  assert.match(body(posted[0]!), /from the web, unverified, sources: \[link 1\]/);
-  assert.deepEqual(parseMarker(posted[0]!), { actionId: a.id, cls: 'research' });
-  const after = await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW });
-  assert.deepEqual([after.model - before.model, after.research - before.research], [0, 1]);
-});
 
 test('a router-picked explain_filter fetches only through ctx.net', async () => {
   const link = 'https://8.8.8.8/jobs/42';

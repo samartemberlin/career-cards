@@ -43,10 +43,3 @@ together. Plain text in every string: no Markdown, no links in `text`. Write in 
 ## Axes: openings
 - Other open roles on the company's own careers pages: title, team and location for each.
 
-## Axes: deep
-- The role day to day: what someone in this job really does, from the posting and similar roles at the company.
-- The team: which team it is in, and who it reports to.
-- Recent moves, last 6 months: hires, launches, funding, leadership changes, layoffs.
-- Culture and ways of working: remote or office, pace, public review sentiment.
-- Likely challenges: what the company or the team is struggling with, from public sources.
-- Competitors and positioning: who they compete with, and what sets them apart.

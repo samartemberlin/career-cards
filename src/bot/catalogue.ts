@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { afterTrigger } from './command.ts';
 import type { Trigger } from './command.ts';
 
-export type Stage = 'code' | 'reader' | 'advisor' | 'researcher' | 'researcher+advisor';
+export type Stage = 'code' | 'reader' | 'advisor' | 'researcher';
 
 export type ActionSpec = {
   id: string;
@@ -31,28 +31,26 @@ const simple = (id: string, verbs: string[], stage: Stage, about: string): Actio
   ({ id, verbs, stage, router: 'auto', args: NoArgs, textArgs: () => ({}), usage: verbs[0]!, about });
 
 export const CATALOGUE: ActionSpec[] = [
-  simple('check_open', ['open', 'offen'], 'code', 'whether the posting is still live.'),
-  simple('check_legit', ['legit', 'echt'], 'reader', 'whether the posting is real and current: ghost-job and scam signals.'),
+  simple('check_posting', ['check'], 'reader', 'is the posting still open, and does it look real?'),
   simple('apply_needs', ['needs'], 'reader', 'what applying takes: documents, language, deadline, how to apply.'),
   simple('explain_fit', ['fit'], 'advisor', 'why the job scored what it did: strong points, gaps, deal-breakers.'),
-  simple('cv_tips', ['cv', 'lebenslauf'], 'advisor', 'how to target your CV for this job.'),
-  simple('job_deep_dive', ['deep'], 'researcher+advisor', 'public facts about the role and company, then how you would match this job.'),
+  simple('cv_tips', ['cv'], 'advisor', 'how to target your CV for this job.'),
   {
-    id: 'company_research', verbs: ['company', 'firma'], stage: 'researcher', router: 'auto',
+    id: 'company_research', verbs: ['company'], stage: 'researcher', router: 'auto',
     args: z.object({ topic: z.enum(COMPANY_TOPICS).default('about') }).strict(),
     textArgs: (rest) => (rest ? { topic: rest.toLowerCase() } : {}),
     usage: `company [${COMPANY_TOPICS.join(' | ')}], default about`,
     about: 'the company: what they do, other openings, locations, news or reputation.',
   },
   {
-    id: 'explain_filter', verbs: ['why', 'warum'], stage: 'reader', router: 'auto',
+    id: 'explain_filter', verbs: ['why'], stage: 'reader', router: 'auto',
     args: z.object({
       // The link ends up in a reply comment, so only web links are allowed (no javascript:, data:, file:).
       link: z.string().url().refine((u) => /^https?:\/\//i.test(u), { message: 'only http(s) links' }),
     }).strict(),
     textArgs: (rest) => ({ link: rest }),
-    usage: 'why <link to the job posting>',
-    about: 'which rule rejected a job that has no card, with the matched text.',
+    usage: 'why <link>',
+    about: 'why a job you found elsewhere has no card. Or just ask "why does this job match me?" on a card.',
   },
   {
     id: 'record_feedback', verbs: ['feedback'], stage: 'code', router: 'confirm',
@@ -61,12 +59,11 @@ export const CATALOGUE: ActionSpec[] = [
     usage: `feedback <your words, 1 to ${FEEDBACK_MAX} characters>`,
     about: 'your words posted verbatim on the active profile\'s Feedback card.',
   },
-  simple('check_card', ['check', 'prüfen'], 'reader', 'how tonight\'s run would read this Profiles card.'),
   simple('show_last_run', ['last'], 'code', 'a summary of the latest run, with a link.'),
   { ...simple('start_run', ['run'], 'code', 'starts a manual run.'), router: 'confirm' },
 ];
 
-const BUILTINS = new Map<string, 'help' | 'yes' | 'no'>([['help', 'help'], ['hilfe', 'help'], ['yes', 'yes'], ['ja', 'yes'], ['no', 'no'], ['nein', 'no']]);
+const BUILTINS = new Map<string, 'help' | 'yes' | 'no'>([['help', 'help'], ['yes', 'yes'], ['no', 'no']]);
 
 /** Every word that can follow the trigger as a command; relay/src/gate.ts keeps a copy for run names. */
 export const STATIC_VERBS: string[] = [...BUILTINS.keys(), ...CATALOGUE.flatMap((s) => s.verbs)];

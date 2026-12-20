@@ -4,7 +4,7 @@ import { COMPANY_TOPICS } from '../catalogue.ts';
 import type { JobFields } from '../context.ts';
 import { SAFE_LINK } from '../reply.ts';
 
-export const RESEARCH_TOPICS = [...COMPANY_TOPICS, 'deep'] as const;
+export const RESEARCH_TOPICS = [...COMPANY_TOPICS] as const;
 export type ResearchTopic = (typeof RESEARCH_TOPICS)[number];
 export type ResearchInput = Readonly<{ company: string; title: string; postingUrl: string; topic: ResearchTopic }>;
 

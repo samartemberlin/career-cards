@@ -35,7 +35,6 @@ const STAGE_TO_CLASS: Record<Stage, CapClass> = {
   reader: 'model',
   advisor: 'model',
   researcher: 'research',
-  'researcher+advisor': 'research',
 };
 
 export function capClassOf(spec: ActionSpec | null): CapClass {

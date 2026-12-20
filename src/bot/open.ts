@@ -6,8 +6,7 @@ import type { SafeResponse } from '../net/safe-fetch.ts';
 import { htmlToText } from '../pipeline/html.ts';
 import { careerOpsEnv } from '../pipeline/career-ops-env.ts';
 import type { Env, SpawnLike } from '../pipeline/llm.ts';
-import type { OpenResult, CommandCtx, HandlerResult } from './handlers.ts';
-import { parseJobKey, parseJobLink } from '../trello/cards.ts';
+import type { OpenResult } from './handlers.ts';
 import { classifyLiveness } from '#career-ops/liveness-core.mjs';
 
 const LivenessSchema = z.union([
@@ -103,15 +102,3 @@ export async function checkOpen(
   }
 }
 
-/** `@bot open` — checks whether the job posting on this card is still accepting applications. */
-export async function handleOpen(ctx: CommandCtx, _args: unknown): Promise<HandlerResult> {
-  const card = await ctx.api.card(ctx.action.cardId);
-  const key = parseJobKey(card.desc);
-  const link = parseJobLink(card.desc);
-  if (!key || !link) return { text: '`open` works on a job card.' };
-
-  const result = await ctx.net.checkOpen(link);
-  if (result.verdict === 'open') return { text: `Still open: ${result.reason}.` };
-  if (result.verdict === 'closed') return { text: `Looks closed: ${result.reason}.` };
-  return { text: `Unknown: ${result.reason}. Check it yourself: ${link}`, links: [link] };
-}

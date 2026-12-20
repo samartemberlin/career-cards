@@ -244,7 +244,7 @@ test('labels: verb after the keyword or ask; shortLink or the card id', () => {
   const at = new Date(Date.UTC(2026, 0, 2, 3, 4));
   const L = (text: string, shortLink?: unknown, id = IDS.card) => buildLabel(text, { shortLink, id }, at);
   assert.equal(L('/bot why', 'abcdEFGH'), 'why-abcdEFGH-0102-0304z');
-  assert.equal(L('@carbot  open now', 'abcdEFGH'), 'open-abcdEFGH-0102-0304z');
+  assert.equal(L('@carbot  check now', 'abcdEFGH'), 'check-abcdEFGH-0102-0304z');
   assert.equal(L('/bot Run', 'abcdEFGH'), 'run-abcdEFGH-0102-0304z');
   assert.equal(L('@carbot is this remote?', 'abcdEFGH'), 'ask-abcdEFGH-0102-0304z');
   assert.equal(L('@carbot re-score now', 'abcdEFGH'), 'ask-abcdEFGH-0102-0304z');

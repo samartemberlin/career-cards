@@ -360,6 +360,6 @@ test('researchInputFor refuses a company holding a listed detail, uncounted', as
   assert.ok(isReply(t) && t.uncounted);
   const u = await researchInputFor(ctxWith(['Jane Roe', 'janeroe']), { ...JOB, url: 'https://jobs.example/janeroe' }, 'about');
   assert.ok(isReply(u) && u.uncounted);
-  const ok = await researchInputFor(ctxWith(['Jane Roe']), JOB, 'deep');
-  assert.ok(!isReply(ok) && isResearchInput(ok) && ok.topic === 'deep');
+  const ok = await researchInputFor(ctxWith(['Jane Roe']), JOB, 'news');
+  assert.ok(!isReply(ok) && isResearchInput(ok) && ok.topic === 'news');
 });
