@@ -270,6 +270,26 @@ describe('processJobs', () => {
     for (const r of requests) assert.ok(!`${r.system}\n${r.user}`.includes('Robin Testperson'));
     assert.ok(requests.some((r) => r.system.includes('[USER] wants event work.')));
   });
+
+  it('minScore 4: job scored 3 gets no card, counted in SCORE_BELOW_MIN and rejectedPost', async () => {
+    const { result, stats } = await run(jobs(2), {
+      score: (k) => (k === 'url:job0' ? 3 : 5),
+      opts: { minScore: 4 },
+    });
+    assert.equal(stats.rules.SCORE_BELOW_MIN, 1);
+    assert.equal(stats.rejectedPost, 1);
+    assert.deepEqual(result.map((r) => r.key), ['url:job1']);
+  });
+
+  it('minScore 4: job scored exactly 4 gets a card', async () => {
+    const { result } = await run(jobs(1), { score: () => 4, opts: { minScore: 4 } });
+    assert.equal(result.length, 1);
+  });
+
+  it('minScore 0: nothing dropped by score', async () => {
+    const { result } = await run(jobs(2), { score: () => 1, opts: { minScore: 0 } });
+    assert.equal(result.length, 2);
+  });
 });
 
 describe('processJobs without a masked context', () => {

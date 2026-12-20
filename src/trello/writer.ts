@@ -3,9 +3,10 @@ import type { Job } from '../pipeline/keys.ts';
 import type { ParsedScore } from '../pipeline/score.ts';
 import type { Facts } from '../pipeline/facts.ts';
 import { jobCardTitle, jobCardDesc } from './cards.ts';
+import type { JobTrace } from './cards.ts';
 import { isGuardError } from './scoped.ts';
 
-export type ScoredJob = Job & Pick<ParsedScore, 'score' | 'reason' | 'flags' | 'title_en'> & { facts?: Facts };
+export type ScoredJob = Job & Pick<ParsedScore, 'score' | 'reason' | 'flags' | 'title_en'> & { facts?: Facts; trace?: JobTrace };
 
 // ISO date YYYY-MM-DD — the only format Trello accepts for start/due.
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

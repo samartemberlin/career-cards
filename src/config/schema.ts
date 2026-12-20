@@ -22,6 +22,7 @@ export const SettingsSchema = z.object({
   providers: z.array(z.string().min(1)).min(1),
   models: z.record(z.string(), z.string()).optional(),
   scoring_cap: z.number().int().positive().default(150),
+  min_score: z.number().int().min(0).max(10).default(4),
   labels: z.array(z.object({ name: z.string().min(1), color: z.string().min(1) }).strict()).optional(),
   linkedin: z.boolean().default(false),
   allowed_members: z.array(z.string().min(1)).default([]),

@@ -269,3 +269,22 @@ test('summaryDesc: a 30,000-char reading is clipped to stay ≤ DESC_LIMIT', () 
   assert.ok(desc.includes('**How this run read your search**'), 'reading heading preserved');
   assert.ok(desc.includes('**Dropped jobs**'), 'drop lines preserved');
 });
+
+test('summaryDesc: deferred by reason shows non-zero reasons only', () => {
+  const s = stats({
+    deferredBy: { linkedin_cap: 2, fetch_cap: 0, time: 1, scoring_cap: 3 },
+  });
+  const desc = summaryDesc(s);
+  assert.match(desc, /LinkedIn description cap: 2/);
+  assert.ok(!desc.includes('fetch cap: 0'), 'zero reason must not appear');
+  assert.match(desc, /out of time: 1/);
+  assert.match(desc, /scoring cap: 3/);
+});
+
+test('summaryTitle is unchanged when deferredBy is set', () => {
+  // deferred = s.deferred + s.left + s.jd.deferred = 1+1+1=3 (unchanged)
+  assert.equal(
+    summaryTitle(stats({ deferredBy: { linkedin_cap: 1, fetch_cap: 1, time: 0, scoring_cap: 1 } })),
+    'ℹ️ Run · 23 new · 412 filtered · 3 deferred',
+  );
+});

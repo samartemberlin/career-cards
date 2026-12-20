@@ -19,6 +19,8 @@ export type RunStats = {
   scored: number;
   scoreErrors: number;
   deferred: number;
+  /** Deferred jobs split by reason. */
+  deferredBy: { linkedin_cap: number; fetch_cap: number; time: number; scoring_cap: number };
   /** Not attempted because scoring stopped early (quota, time budget). */
   left: number;
   /** Not scored because the personal details could not be masked. */
@@ -51,6 +53,7 @@ export function emptyStats(): RunStats {
     scored: 0,
     scoreErrors: 0,
     deferred: 0,
+    deferredBy: { linkedin_cap: 0, fetch_cap: 0, time: 0, scoring_cap: 0 },
     left: 0,
     leftUnmasked: 0,
     aborted: null,

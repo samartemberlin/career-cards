@@ -12,6 +12,8 @@ import { applyPenalties } from '../pipeline/prefs.ts';
 import type { Penalties, Preferences } from '../pipeline/prefs.ts';
 import type { MaskedContext } from '../privacy.ts';
 import type { ScoredJob } from '../trello/writer.ts';
+import type { JobTrace } from '../trello/cards.ts';
+import type { FilterTrace } from '../compile/filter.ts';
 import { evidenceOf, ruleId } from './stats.ts';
 import type { RunStats } from './stats.ts';
 
@@ -41,6 +43,8 @@ export type ProcessDeps = {
   call?: CallOpts;
   /** When given, penalties are computed for each scored job with facts and logged, never applied (shadow mode). */
   preferences?: Preferences;
+  /** When given, used for the post-description filter and builds a filter trace for new cards. */
+  tracedFilter?: (job: Job) => FilterTrace;
   log: (s: string) => void;
 };
 
@@ -56,6 +60,8 @@ export type ProcessOpts = {
   fetchConcurrency?: number;
   maxFetch?: number;
   maxLinkedinJd?: number;
+  /** Jobs scoring below this threshold are rejected; default 0 (no minimum). */
+  minScore?: number;
 };
 
 const isLinkedin = (j: Job): boolean => j.key.startsWith('linkedin:');
@@ -83,7 +89,7 @@ export async function processJobs(
   opts: ProcessOpts,
   stats: RunStats,
 ): Promise<ProcessedJob[]> {
-  const { cap, deadline, today, dryRun, fetchConcurrency = 6, maxFetch = cap * 2, maxLinkedinJd = 40 } = opts;
+  const { cap, deadline, today, dryRun, fetchConcurrency = 6, maxFetch = cap * 2, maxLinkedinJd = 40, minScore = 0 } = opts;
   const { ctx, log } = deps;
   // Every rejection is logged with its evidence: a wrong one is otherwise invisible, since rejected jobs are never scored.
   const reject = (job: Job, why: string) => {
@@ -114,13 +120,24 @@ export async function processJobs(
     return [];
   }
 
+  // Split LinkedIn and fetch caps for deferredBy tracking.
   let linkedinLeft = maxLinkedinJd;
   const ordered = newestFirst(survivors);
-  const toFetch = ordered.filter((j) => !isLinkedin(j) || linkedinLeft-- > 0).slice(0, maxFetch);
-  stats.jd.deferred += ordered.length - toFetch.length;
+  const afterLinkedin: Job[] = [];
+  let linkedinCapCount = 0;
+  for (const j of ordered) {
+    if (isLinkedin(j)) { if (linkedinLeft > 0) { linkedinLeft--; afterLinkedin.push(j); } else linkedinCapCount++; }
+    else afterLinkedin.push(j);
+  }
+  const toFetch = afterLinkedin.slice(0, maxFetch);
+  const fetchCapCount = afterLinkedin.length - toFetch.length;
+  stats.jd.deferred += linkedinCapCount + fetchCapCount;
+  stats.deferredBy.linkedin_cap += linkedinCapCount;
+  stats.deferredBy.fetch_cap += fetchCapCount;
+
   const jdOf = new Map<string, FetchJdResult>();
   const fetchOne = async (j: Job) => {
-    if (Date.now() >= deadline) { stats.jd.deferred++; return; }
+    if (Date.now() >= deadline) { stats.jd.deferred++; stats.deferredBy.time++; return; }
     let r: FetchJdResult | null = null;
     try { r = await deps.fetchJd({ key: j.key, url: j.url }, { deadline }); } catch (e) { log(`JD fetch failed ${j.key}: ${(e as Error).message}`); }
     if (r) { jdOf.set(j.key, r); stats.jd.fetched++; } else stats.jd.missing++;
@@ -129,6 +146,8 @@ export async function processJobs(
   await pool(toFetch.filter((j) => !isLinkedin(j)), fetchConcurrency, fetchOne);
   await pool(toFetch.filter(isLinkedin), 1, fetchOne);
 
+  // Traces keyed by job key; set only when tracedFilter provides a passing result with a profile.
+  const traceOf = new Map<string, { profile: string; passed: string[] }>();
   const ready: Job[] = [];
   for (const j of toFetch) {
     const r = jdOf.get(j.key);
@@ -138,23 +157,50 @@ export async function processJobs(
       ...j, jd: r.jd,
       ...(employment_type ? { employment_type } : {}), ...(due ? { deadline: due } : {}), ...(posted ? { posted } : {}),
     };
-    const why = describedRejection(full, filter, today);
+    // Use tracedFilter when available to capture filter trace; fall back to compiledFilter for the reason.
+    let why: string | null;
+    if (deps.tracedFilter) {
+      const t = deps.tracedFilter(full);
+      if (t.reason !== null) {
+        why = t.reason;
+      } else if (full.deadline && ISO_DATE.test(full.deadline) && full.deadline < today) {
+        why = `EXPIRED: "deadline ${full.deadline}"`;
+      } else {
+        why = null;
+        if (t.profile) traceOf.set(full.key, { profile: t.profile, passed: t.passed });
+      }
+    } else {
+      why = describedRejection(full, filter, today);
+    }
     if (why) { reject(full, why); stats.rejectedPost++; } else ready.push(full);
   }
 
   const batch = ready.slice(0, cap);
-  stats.deferred += ready.length - batch.length;
+  const scoringCapCount = ready.length - batch.length;
+  stats.deferred += scoringCapCount;
+  stats.deferredBy.scoring_cap += scoringCapCount;
 
   const res = await scoreAll(ctx, batch, { deadline, call: deps.call, log });
   stats.scored += res.results.length;
   stats.scoreErrors += res.errors.length;
   stats.tokens += res.tokens;
   for (const [m, n] of Object.entries(res.models)) stats.models[m] = (stats.models[m] ?? 0) + n;
-  if (res.aborted) { stats.aborted ??= res.aborted; stats.left += res.left; }
+  if (res.aborted) { stats.aborted ??= res.aborted; stats.left += res.left; stats.deferredBy.time += res.left; }
 
   const order = new Map(batch.map((j, i) => [j.key, i]));
   const byKey = new Map(batch.map((j) => [j.key, j]));
-  const scored = res.results.map((r) => byKey.get(r.key)!);
+
+  // Apply min_score: jobs scoring below the threshold are rejected post-scoring.
+  const passedMin = res.results.filter((r) => {
+    if (r.score < minScore) {
+      reject(byKey.get(r.key)!, `SCORE_BELOW_MIN: "${r.score}/10"`);
+      stats.rejectedPost++;
+      return false;
+    }
+    return true;
+  });
+
+  const scored = passedMin.map((r) => byKey.get(r.key)!);
 
   // Facts come after scoring and only for scored jobs: they feed labels, card fields and the shadow penalties,
   // while the score is what the user waits for, so facts get whatever budget scoring left.
@@ -171,16 +217,26 @@ export async function processJobs(
     log(`facts failed: ${(e as Error).message}`);
   }
 
-  return res.results
+  return passedMin
     .map((r): ProcessedJob => {
       const j = byKey.get(r.key)!;
       const f = facts.get(r.key);
       const due = f?.deadline;
       // A past facts deadline would put an expired date on the card; the posting passed the EXPIRED check on its own data.
       const fill = !j.deadline && due && due >= today ? { deadline: due } : {};
+      // Build filter trace when available from tracedFilter results.
+      const traceBase = traceOf.get(j.key);
+      const trace: JobTrace | undefined = traceBase ? {
+        profile: traceBase.profile,
+        foundBy: j.source ?? '—',
+        passed: traceBase.passed,
+        score: r.score,
+        min: minScore,
+      } : undefined;
       const out: ProcessedJob = {
         ...j, ...fill, score: r.score, reason: r.reason, flags: r.flags,
         ...(r.title_en ? { title_en: r.title_en } : {}), ...(f ? { facts: f } : {}),
+        ...(trace ? { trace } : {}),
       };
       if (f && deps.preferences) {
         const p = applyPenalties(f, deps.preferences);

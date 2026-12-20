@@ -11,6 +11,7 @@ test('settings defaults', () => {
   assert.equal(s.linkedin, false);
   assert.deepEqual(s.allowed_members, []);
   assert.deepEqual(s.caps, { model_per_day: 30, model_per_card_per_day: 8, research_per_day: 10, static_per_day: 100 });
+  assert.equal(s.min_score, 4);
 });
 
 test('settings: bot_keyword defaults to /bot; an invalid one falls back to it', () => {

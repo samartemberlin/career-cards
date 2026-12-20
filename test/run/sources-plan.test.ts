@@ -11,7 +11,7 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
   return {
     timezone: 'Europe/Berlin',
     providers: ['gemini'],
-    scoring_cap: 150,
+    scoring_cap: 150, min_score: 4,
     linkedin: false,
     allowed_members: [], bot_keyword: '/bot',
     caps: { model_per_day: 30, model_per_card_per_day: 8, research_per_day: 10, static_per_day: 100 },
