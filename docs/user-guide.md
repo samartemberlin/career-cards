@@ -28,6 +28,15 @@ the minimum score; its **Runs** list shows whether each run worked.
 Every card that ever enters **To apply** gets the **Interesting** label, and keeps it wherever it goes next, so later
 you can still see which jobs you wanted, even ones you were too late for.
 
+This is a Trello automation rule you set up once (the bot can't create it):
+1. On any Jobs card: **Labels** → **Create a new label** named `Interesting`.
+2. Jobs board → **Automation** (lightning icon) → **Rules** → **Create rule**.
+3. **Add trigger** → **Card move** → "when a card is added to list `To apply` by anyone" → **+**.
+4. **Add action** → **Add/remove** → "add the `Interesting` label to the card" → **+** → **Save**.
+
+Cards already past To apply don't get it retroactively; add it by hand once. The rule runs only when a card enters To
+apply, well within the free plan's 250 automation runs a month.
+
 The `ℹ️ Run · 252 new · 1907 filtered · 120 deferred` card says: 252 cards written, 1907 jobs filtered out, 120 good
 candidates not reached this time (the card says why).
 

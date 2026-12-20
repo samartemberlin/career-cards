@@ -37,8 +37,8 @@ Two boards ([config-board](config-board.md) merges today's Profiles and System b
     **Irrelevant** (refilter moved it: it no longer passes your Config).
   - The bot creates any missing list of these, in this order, on first use. `Dismissed` is removed from onboarding.
 - **`Interesting` label:** on every card that ever entered To apply, kept when the card moves on (also to Closed). A
-  Trello automation rule on the Jobs board, not bot code. It uses the free plan's 250 automation runs a month; onboarding
-  creates the rule or tells the user how.
+  Trello automation rule on the Jobs board, not bot code. It uses the free plan's 250 automation runs a month; the user
+  guide has the steps (there is no public API to create automation rules). If the run limit is ever hit, the nightly run can add missing labels instead.
 
 ## Rules
 
