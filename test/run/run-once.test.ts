@@ -10,7 +10,7 @@ import type { Defaults } from '../../src/run/sources-plan.ts';
 import type { ParsedFacts } from '../../src/pipeline/facts.ts';
 import type { Job } from '../../src/pipeline/keys.ts';
 import { createTrelloClient } from '../../src/trello/client.ts';
-import { isRunSummaryTitle, parseJobKey, parseTitleScore } from '../../src/trello/cards.ts';
+import { isRunSummaryTitle, parseJobKey, parseTitleScore, parseJobTrace } from '../../src/trello/cards.ts';
 import type { TCard, TrelloApi } from '../../src/trello/api.ts';
 import { FakeTrello } from '../support/fake-trello.ts';
 import { SAMPLE_COMPILED, fakeLlm, fakeLlmEnv } from '../support/fake-llm.ts';
@@ -562,4 +562,30 @@ test('compile failed (code-detected): stats.models and stats.tokens counted from
   // The model WAS called (3 times); model and tokens should be counted in stats.
   assert.ok(Object.keys(out.stats.models).length > 0, `stats.models should be set on a compile-failed run, got ${JSON.stringify(out.stats.models)}`);
   assert.ok(out.stats.tokens > 0, `stats.tokens should be > 0 on a compile-failed run, got ${out.stats.tokens}`);
+});
+
+test('min_score default (4): Settings without min_score drops a low-scoring job, counted in SCORE_BELOW_MIN', async () => {
+  const t = await setup({ rows: [row(1), row(2)], score: (k) => (k === 'test:row-1' ? 2 : 8) });
+  // Override Settings to omit min_score so the schema default of 4 applies.
+  t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
+  const out = await run(t.deps);
+  assert.equal(out.state, 'ok');
+  assert.equal(out.stats.rules['SCORE_BELOW_MIN'], 1, 'low-scoring job must be counted in SCORE_BELOW_MIN');
+  assert.equal(out.stats.scored, 1, 'only one card should be scored (above min)');
+  const cards = await columnCards(t, COLUMN);
+  assert.equal(cards.length - 1, 1, 'only one job card in the column (plus summary)');
+});
+
+test('a card written by run-once round-trips through parseJobTrace with a non-empty profile and score', async () => {
+  const t = await setup({ rows: [row(2)] });
+  const out = await run(t.deps);
+  assert.equal(out.state, 'ok');
+  const cards = await columnCards(t, COLUMN);
+  const jobCard = cards.find((c) => !isRunSummaryTitle(c.name));
+  assert.ok(jobCard, 'must have at least one job card');
+  const trace = parseJobTrace(jobCard!.desc);
+  assert.ok(trace !== null, 'parseJobTrace must return a non-null trace');
+  assert.ok(trace!.profile.length > 0, 'trace.profile must be non-empty');
+  assert.ok(trace!.score >= 0 && trace!.score <= 10, 'trace.score must be in 0-10');
+  assert.ok(trace!.min >= 0, 'trace.min must be non-negative');
 });

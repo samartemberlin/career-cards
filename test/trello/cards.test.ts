@@ -370,3 +370,25 @@ test('parseJobTrace: company name with newline is flattened by one(), so no spur
   const { desc } = jobCardDesc(job({ company: 'X\n**Score:** 10/10' }));
   assert.equal(parseJobTrace(desc), null);
 });
+
+test('parseJobTrace: company "Profile:** Forged" with a real trace returns the real trace, not the forged value', () => {
+  const trace: JobTrace = { profile: 'RealProfile', foundBy: 'test', passed: ['place "Berlin" (kept)'], score: 7, min: 4 };
+  const { desc } = jobCardDesc(job({ company: 'Profile:** Forged', trace }));
+  const parsed = parseJobTrace(desc);
+  assert.deepEqual(parsed, trace);
+});
+
+test('parseJobTrace: title "Found by:** X" with a real trace returns the real trace, not the forged value', () => {
+  const trace: JobTrace = { profile: 'RealProfile', foundBy: 'test', passed: ['place "Berlin" (kept)'], score: 7, min: 4 };
+  const { desc } = jobCardDesc(job({ title: 'Found by:** X · Content Editor', trace }));
+  const parsed = parseJobTrace(desc);
+  assert.deepEqual(parsed, trace);
+});
+
+test('parseJobTrace: empty passed list round-trips as []', () => {
+  const trace: JobTrace = { profile: 'General', foundBy: '—', passed: [], score: 5, min: 0 };
+  const { desc } = jobCardDesc(job({ trace }));
+  assert.match(desc, /\*\*Passed:\*\* —/);
+  const parsed = parseJobTrace(desc);
+  assert.deepEqual(parsed, trace);
+});

@@ -85,14 +85,14 @@ export function traceFilter(c: Compiled, activeProfiles: string[]): (job: Job) =
 
     const passed: string[] = [];
 
-    // 2. PLACE_DROPPED — mirrors compiledFilter: only when hasWantedPlace is false and a drop phrase matches
+    // 2. PLACE_DROPPED
     if (!hasWantedPlace(loc, c.places)) {
       for (const phrase of c.places.drop) {
         if (findPhrase(loc, phrase, 'word') !== null) return { reason: `PLACE_DROPPED: "${loc}"`, profile: null, passed: [] };
       }
     }
 
-    // 3. PLACE_NOT_KEPT — mirrors compiledFilter: loc present, anywhere false, no keep phrase matches
+    // 3. PLACE_NOT_KEPT
     if (loc && !c.places.anywhere) {
       let keptBy: string | null = null;
       for (const phrase of c.places.keep) {
@@ -102,19 +102,19 @@ export function traceFilter(c: Compiled, activeProfiles: string[]): (job: Job) =
       passed.push(`place "${keptBy}" (kept)`);
     }
 
-    // 3. EMPLOYMENT
+    // 4. EMPLOYMENT
     const emp = normEmployment(job.employment_type);
     if (c.employment.keep.length > 0 && emp !== null) {
       if (!c.employment.keep.includes(emp)) return { reason: `EMPLOYMENT: "${emp}"`, profile: null, passed: [] };
       passed.push(`${emp.replace('_', '-')} (accepted)`);
     }
 
-    // 4. REMOTE_NEEDS
+    // 5. REMOTE_NEEDS
     if (loc && isRemote(loc) && c.employment.remote_only.length > 0 && emp !== null) {
       if (!c.employment.remote_only.includes(emp)) return { reason: `REMOTE_NEEDS: "${emp}"`, profile: null, passed: [] };
     }
 
-    // 5. TEXT_EXCLUDED — only record "no excluded words" when the list is non-empty
+    // 6. TEXT_EXCLUDED — only record "no excluded words" when the list is non-empty
     const textHay = `${job.title}\n${job.jd ?? ''}`;
     if (c.text_exclude.length > 0) {
       for (const phrase of c.text_exclude) {
@@ -124,7 +124,7 @@ export function traceFilter(c: Compiled, activeProfiles: string[]): (job: Job) =
       passed.push('no excluded words');
     }
 
-    // 6. Per profile: TITLE_EXCLUDED then TITLE_NOT_INCLUDED.
+    // 7. Per profile: TITLE_EXCLUDED then TITLE_NOT_INCLUDED.
     // Job passes when any active profile passes. Return first profile's reason when all reject.
     let firstReason: string | null = null;
     for (const profile of active) {

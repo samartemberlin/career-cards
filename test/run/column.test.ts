@@ -271,8 +271,10 @@ test('summaryDesc: a 30,000-char reading is clipped to stay ≤ DESC_LIMIT', () 
 });
 
 test('summaryDesc: deferred by reason shows non-zero reasons only', () => {
+  // linkedin_cap:2 + time:1 contribute to jd.deferred=3; scoring_cap:3 contributes to deferred=3; total=6
   const s = stats({
     deferredBy: { linkedin_cap: 2, fetch_cap: 0, time: 1, scoring_cap: 3 },
+    jd: { fetched: 30, missing: 0, deferred: 3 }, deferred: 3, left: 0,
   });
   const desc = summaryDesc(s);
   assert.match(desc, /LinkedIn description cap: 2/);

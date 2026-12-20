@@ -56,7 +56,7 @@ export function jobCardDesc(r: Job & {
     ...(r.trace ? [
       `**Profile:** ${one(r.trace.profile)}`,
       `**Found by:** ${one(r.trace.foundBy)}`,
-      `**Passed:** ${r.trace.passed.map(one).join(' · ')}`,
+      `**Passed:** ${r.trace.passed.length > 0 ? r.trace.passed.map(one).join(' · ') : '—'}`,
       `**Score:** ${r.trace.score}/10 (minimum ${r.trace.min})`,
     ] : []),
     '',
@@ -113,24 +113,27 @@ export type JobTrace = {
   min: number;
 };
 
-const TRACE_PROFILE_RE = /^\*\*Profile:\*\* (.+)$/m;
-const TRACE_FOUND_BY_RE = /^\*\*Found by:\*\* (.+)$/m;
-const TRACE_PASSED_RE = /^\*\*Passed:\*\* (.+)$/m;
-const TRACE_SCORE_RE = /^\*\*Score:\*\* (\d+)\/10 \(minimum (\d+)\)$/m;
+const TRACE_SCORE_RE = /^\*\*Score:\*\* (\d+)\/10 \(minimum (\d+)\)$/;
 
-/** Reads the filter trace from a card description head (before the first `---`). Returns null when not present. */
+/** Reads the filter trace from a card description head (before the first `---`).
+ * Reads by position: the last four non-blank lines must be Profile/Found by/Passed/Score in that order.
+ * Returns null when not present or when any label is missing, preventing forge via company/title text. */
 export function parseJobTrace(desc: string): JobTrace | null {
   const sepIdx = desc.search(/\n---(?:\n|$)/);
   const head = sepIdx >= 0 ? desc.slice(0, sepIdx) : desc;
-  const profile = TRACE_PROFILE_RE.exec(head)?.[1];
-  const foundBy = TRACE_FOUND_BY_RE.exec(head)?.[1];
-  const passedRaw = TRACE_PASSED_RE.exec(head)?.[1];
-  const scoreMatch = TRACE_SCORE_RE.exec(head);
-  if (!profile || !foundBy || !passedRaw || !scoreMatch) return null;
+  const lines = head.split('\n').filter(l => l !== '');
+  if (lines.length < 4) return null;
+  const [profileLine, foundByLine, passedLine, scoreLine] = lines.slice(-4) as [string, string, string, string];
+  if (!profileLine.startsWith('**Profile:** ')) return null;
+  if (!foundByLine.startsWith('**Found by:** ')) return null;
+  if (!passedLine.startsWith('**Passed:** ')) return null;
+  const scoreMatch = TRACE_SCORE_RE.exec(scoreLine);
+  if (!scoreMatch) return null;
+  const passedRaw = passedLine.slice('**Passed:** '.length);
   return {
-    profile,
-    foundBy,
-    passed: passedRaw.split(' · '),
+    profile: profileLine.slice('**Profile:** '.length),
+    foundBy: foundByLine.slice('**Found by:** '.length),
+    passed: passedRaw === '—' ? [] : passedRaw.split(' · '),
     score: parseInt(scoreMatch[1]!, 10),
     min: parseInt(scoreMatch[2]!, 10),
   };

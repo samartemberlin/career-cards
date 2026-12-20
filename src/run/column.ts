@@ -23,12 +23,10 @@ export function summaryTitle(s: RunStats): string {
  *  from drop examples and reading text before the description is written to Trello. */
 export function summaryDesc(s: RunStats, redact: (t: string) => string = (t) => t): string {
   const deferredByParts: string[] = [];
-  if (s.deferredBy) {
-    if (s.deferredBy.linkedin_cap > 0) deferredByParts.push(`LinkedIn description cap: ${s.deferredBy.linkedin_cap}`);
-    if (s.deferredBy.fetch_cap > 0) deferredByParts.push(`fetch cap: ${s.deferredBy.fetch_cap}`);
-    if (s.deferredBy.time > 0) deferredByParts.push(`out of time: ${s.deferredBy.time}`);
-    if (s.deferredBy.scoring_cap > 0) deferredByParts.push(`scoring cap: ${s.deferredBy.scoring_cap}`);
-  }
+  if (s.deferredBy.linkedin_cap > 0) deferredByParts.push(`LinkedIn description cap: ${s.deferredBy.linkedin_cap}`);
+  if (s.deferredBy.fetch_cap > 0) deferredByParts.push(`fetch cap: ${s.deferredBy.fetch_cap}`);
+  if (s.deferredBy.time > 0) deferredByParts.push(`out of time: ${s.deferredBy.time}`);
+  if (s.deferredBy.scoring_cap > 0) deferredByParts.push(`scoring cap: ${s.deferredBy.scoring_cap}`);
   const lines = [
     `**Scanned:** ${s.scanned}`,
     `**New:** ${s.scored}`,

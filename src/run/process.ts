@@ -146,8 +146,9 @@ export async function processJobs(
   await pool(toFetch.filter((j) => !isLinkedin(j)), fetchConcurrency, fetchOne);
   await pool(toFetch.filter(isLinkedin), 1, fetchOne);
 
-  // Traces keyed by job key; set only when tracedFilter provides a passing result with a profile.
   const traceOf = new Map<string, { profile: string; passed: string[] }>();
+  const postFilter: (job: Job) => FilterTrace = deps.tracedFilter
+    ?? ((job: Job): FilterTrace => ({ reason: filter(job), profile: null, passed: [] }));
   const ready: Job[] = [];
   for (const j of toFetch) {
     const r = jdOf.get(j.key);
@@ -157,20 +158,15 @@ export async function processJobs(
       ...j, jd: r.jd,
       ...(employment_type ? { employment_type } : {}), ...(due ? { deadline: due } : {}), ...(posted ? { posted } : {}),
     };
-    // Use tracedFilter when available to capture filter trace; fall back to compiledFilter for the reason.
+    const t = postFilter(full);
     let why: string | null;
-    if (deps.tracedFilter) {
-      const t = deps.tracedFilter(full);
-      if (t.reason !== null) {
-        why = t.reason;
-      } else if (full.deadline && ISO_DATE.test(full.deadline) && full.deadline < today) {
-        why = `EXPIRED: "deadline ${full.deadline}"`;
-      } else {
-        why = null;
-        if (t.profile) traceOf.set(full.key, { profile: t.profile, passed: t.passed });
-      }
+    if (t.reason !== null) {
+      why = t.reason;
+    } else if (full.deadline && ISO_DATE.test(full.deadline) && full.deadline < today) {
+      why = `EXPIRED: "deadline ${full.deadline}"`;
     } else {
-      why = describedRejection(full, filter, today);
+      why = null;
+      if (t.profile) traceOf.set(full.key, { profile: t.profile, passed: t.passed });
     }
     if (why) { reject(full, why); stats.rejectedPost++; } else ready.push(full);
   }
@@ -181,7 +177,6 @@ export async function processJobs(
   stats.deferredBy.scoring_cap += scoringCapCount;
 
   const res = await scoreAll(ctx, batch, { deadline, call: deps.call, log });
-  stats.scored += res.results.length;
   stats.scoreErrors += res.errors.length;
   stats.tokens += res.tokens;
   for (const [m, n] of Object.entries(res.models)) stats.models[m] = (stats.models[m] ?? 0) + n;
@@ -190,7 +185,6 @@ export async function processJobs(
   const order = new Map(batch.map((j, i) => [j.key, i]));
   const byKey = new Map(batch.map((j) => [j.key, j]));
 
-  // Apply min_score: jobs scoring below the threshold are rejected post-scoring.
   const passedMin = res.results.filter((r) => {
     if (r.score < minScore) {
       reject(byKey.get(r.key)!, `SCORE_BELOW_MIN: "${r.score}/10"`);
@@ -200,6 +194,7 @@ export async function processJobs(
     return true;
   });
 
+  stats.scored += passedMin.length;
   const scored = passedMin.map((r) => byKey.get(r.key)!);
 
   // Facts come after scoring and only for scored jobs: they feed labels, card fields and the shadow penalties,
@@ -224,7 +219,6 @@ export async function processJobs(
       const due = f?.deadline;
       // A past facts deadline would put an expired date on the card; the posting passed the EXPIRED check on its own data.
       const fill = !j.deadline && due && due >= today ? { deadline: due } : {};
-      // Build filter trace when available from tracedFilter results.
       const traceBase = traceOf.get(j.key);
       const trace: JobTrace | undefined = traceBase ? {
         profile: traceBase.profile,

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { describedRejection, isoDateIn, processJobs } from '../../src/run/process.ts';
+import { summaryTitle } from '../../src/run/column.ts';
 import type { ProcessDeps, ProcessOpts } from '../../src/run/process.ts';
 import { compiledFilter } from '../../src/compile/filter.ts';
 import type { Compiled } from '../../src/compile/schema.ts';
@@ -279,6 +280,7 @@ describe('processJobs', () => {
     assert.equal(stats.rules.SCORE_BELOW_MIN, 1);
     assert.equal(stats.rejectedPost, 1);
     assert.deepEqual(result.map((r) => r.key), ['url:job1']);
+    assert.match(summaryTitle(stats), /· 1 new ·/);
   });
 
   it('minScore 4: job scored exactly 4 gets a card', async () => {
