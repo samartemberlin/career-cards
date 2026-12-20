@@ -21,7 +21,7 @@ import { makeCardCheck } from './net.ts';
 import type { UrlGuard } from '../net/safe-fetch.ts';
 import type { CallOpts, Env } from '../pipeline/llm.ts';
 
-export type OpenResult = { verdict: 'open' | 'closed' | 'unknown'; reason: string };
+export type OpenResult = { verdict: 'open' | 'closed' | 'unknown'; reason: string; blocked?: true };
 export type NetDeps = {
   fetchJd: ProcessDeps['fetchJd'];
   checkOpen: (url: string) => Promise<OpenResult>;

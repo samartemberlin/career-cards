@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeCardCheck } from '../../src/bot/net.ts';
+import { makeCardCheck, CHECK_WORST_MS } from '../../src/bot/net.ts';
 import { DEFAULT_QUICK_RETRIES } from '../../src/pipeline/sources/linkedin.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { TCard } from '../../src/trello/api.ts';
@@ -30,12 +30,13 @@ test('makeCardCheck: LinkedIn blocked then active → open after retry', async (
   const sleeps: number[] = [];
   const checkFn = async () => {
     calls++;
-    if (calls === 1) return { verdict: 'unknown' as const, reason: 'rate limited' };
+    if (calls === 1) return { verdict: 'unknown' as const, reason: 'rate limited', blocked: true as const };
     return { verdict: 'open' as const, reason: 'live' };
   };
 
   const check = makeCardCheck(checkFn, {
     sleep: async (ms) => { sleeps.push(ms); },
+    deadline: () => Date.now() + 60_000,
   });
 
   const result = await check(makeLinkedInCard('123'));
@@ -48,10 +49,11 @@ test('makeCardCheck: LinkedIn blocked then active → open after retry', async (
 test('makeCardCheck: LinkedIn always blocked → unknown after all retries exhausted', async () => {
   let calls = 0;
   const sleeps: number[] = [];
-  const checkFn = async () => { calls++; return { verdict: 'unknown' as const, reason: 'rate limited' }; };
+  const checkFn = async () => { calls++; return { verdict: 'unknown' as const, reason: 'rate limited', blocked: true as const }; };
 
   const check = makeCardCheck(checkFn, {
     sleep: async (ms) => { sleeps.push(ms); },
+    deadline: () => Date.now() + 60_000,
   });
 
   const result = await check(makeLinkedInCard('456'));
@@ -73,12 +75,26 @@ test('makeCardCheck: non-LinkedIn unknown → no retry', async () => {
   assert.equal(calls, 1, 'no retry for non-LinkedIn URLs');
 });
 
+test('makeCardCheck: LinkedIn unknown without blocked flag → no retry (insufficient_content, login wall, etc.)', async () => {
+  let calls = 0;
+  const checkFn = async () => { calls++; return { verdict: 'unknown' as const, reason: 'insufficient content' }; };
+
+  const check = makeCardCheck(checkFn, {
+    sleep: async () => { throw new Error('sleep should not be called'); },
+    deadline: () => Date.now() + 60_000,
+  });
+
+  const result = await check(makeLinkedInCard('no-block'));
+  assert.equal(result.verdict, 'unknown');
+  assert.equal(calls, 1, 'no retry when blocked flag is absent');
+});
+
 test('makeCardCheck: deadline prevents retry when not enough time remains', async () => {
   let calls = 0;
   const sleeps: number[] = [];
-  const checkFn = async () => { calls++; return { verdict: 'unknown' as const, reason: 'blocked' }; };
+  const checkFn = async () => { calls++; return { verdict: 'unknown' as const, reason: 'blocked', blocked: true as const }; };
 
-  // Deadline is only 5s away — not enough for even one 5-10s retry
+  // Deadline is only 5s away — not enough for waitMs (5-10s) + CHECK_WORST_MS (35s)
   const deadline = Date.now() + 5_000;
   const check = makeCardCheck(checkFn, {
     sleep: async (ms) => { sleeps.push(ms); },
@@ -89,6 +105,24 @@ test('makeCardCheck: deadline prevents retry when not enough time remains', asyn
   assert.equal(result.verdict, 'unknown');
   assert.equal(calls, 1, 'only initial call, no retry');
   assert.equal(sleeps.length, 0, 'no sleep when deadline too close');
+});
+
+test('makeCardCheck: retry that would overrun deadline is not started', async () => {
+  let calls = 0;
+  const sleeps: number[] = [];
+  const checkFn = async () => { calls++; return { verdict: 'unknown' as const, reason: 'blocked', blocked: true as const }; };
+
+  // Deadline is exactly CHECK_WORST_MS + min waitMs - 1 ms away → still not enough
+  const deadline = Date.now() + CHECK_WORST_MS + 5_000 - 1;
+  const check = makeCardCheck(checkFn, {
+    sleep: async (ms) => { sleeps.push(ms); },
+    deadline: () => deadline,
+  });
+
+  const result = await check(makeLinkedInCard('overrun'));
+  assert.equal(result.verdict, 'unknown');
+  assert.equal(calls, 1, 'only initial call; retry would not leave enough time for a full check');
+  assert.equal(sleeps.length, 0, 'no sleep when deadline margin insufficient');
 });
 
 test('makeCardCheck: card with no link returns unknown without calling checkFn', async () => {

@@ -650,8 +650,9 @@ test('nightly run: refresh deadline is capped by archive-margin bound when budge
   t.deps.refreshCheck = async () => ({ verdict: 'open' as const });
 
   // With a small budget, bound 2 (t0 + budgetMs - margins) is tighter than bound 1 (t0 + 20% of budget)
-  // e.g. budgetMs=300_000 → bound1=60_000, bound2=230_000; bound1 wins
-  // e.g. budgetMs=80_000  → bound1=16_000, bound2=10_000;  bound2 wins
+  // ARCHIVE_MARGIN_MS=60s, REFRESH_RESERVE_MS=95s → combined margin=155s
+  // e.g. budgetMs=300_000 → bound1=60,000, bound2=145,000; bound1 wins
+  // e.g. budgetMs=80_000  → bound1=16,000, bound2=-75,000; bound2 wins (refresh deadline already past)
   const t0 = Date.now();
   const budgetMs = 80_000; // bound 2 is tighter
   const out = await runOnce(t.deps, { trigger: 'scheduled', dryRun: false, budgetMs });

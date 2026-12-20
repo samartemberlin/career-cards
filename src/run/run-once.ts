@@ -83,8 +83,9 @@ const DEFAULT_TZ = 'Europe/Berlin';
 const DEFAULT_BUDGET_MS = 55 * 60_000;
 const SCORING_MARGIN_MS = 5 * 60_000;
 export const ARCHIVE_MARGIN_MS = 60_000;
-/** Time reserved for archiving to start and complete minimum work after the refresh phase. */
-export const REFRESH_RESERVE_MS = 10_000;
+/** Buffer between the refresh deadline and archiving's start, ensuring a worst-case check
+ *  (CHECK_WORST_MS = 35 s) can't eat into archiving's 60 s budget. */
+export const REFRESH_RESERVE_MS = 95_000;
 const COMMENT_MAX = 2000;
 const SOURCE_ERROR_MAX = 300;
 const SKIP_REASON = 'another run in progress';
