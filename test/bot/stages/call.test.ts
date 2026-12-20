@@ -71,10 +71,43 @@ test('callStage rejects non-JSON and schema misses with StageOutputInvalid', asy
   }
 });
 
-test('callStage makes one call only', async () => {
-  const m = fakeModel(() => 'not json');
-  await assert.rejects(callStage(MSGS, Out, { llm: llmConfig(ENV, { providers: ['gemini'] }), call: m.call }), StageOutputInvalid);
-  assert.equal(m.calls.length, 1);
+test('callStage retries on a bad first answer: prose then JSON gives the value, two calls made', async () => {
+  let n = 0;
+  const m = fakeModel(() => n++ === 0 ? 'Here is my prose answer.' : '{"ok":true}');
+  const r = await callStage(MSGS, Out, { llm: llmConfig(ENV, { providers: ['gemini'] }), call: m.call });
+  assert.deepEqual(r.value, { ok: true });
+  assert.equal(m.calls.length, 2);
+  assert.equal(r.tokens, 20); // 10 from each call
+  // Second call carries the first answer as an assistant turn and the retry prompt.
+  assert.match(m.calls[1]!.user, /Here is my prose answer\./);
+  assert.match(m.calls[1]!.user, /Answer again as one JSON object only, matching the required format\./);
+});
+
+test('callStage retries on a schema miss: schema-invalid then JSON gives the value, two calls made', async () => {
+  let n = 0;
+  const m = fakeModel(() => n++ === 0 ? '{"ok":"wrong type"}' : '{"ok":true}');
+  const r = await callStage(MSGS, Out, { llm: llmConfig(ENV, { providers: ['gemini'] }), call: m.call });
+  assert.deepEqual(r.value, { ok: true });
+  assert.equal(m.calls.length, 2);
+});
+
+test('callStage: two prose answers throw StageOutputInvalid with prose set; abort is not retried', async () => {
+  const m = fakeModel(() => 'Here is prose.');
+  const err = await callStage(MSGS, Out, { llm: llmConfig(ENV, { providers: ['gemini'] }), call: m.call })
+    .then(() => null, (e: unknown) => e);
+  assert.ok(err instanceof StageOutputInvalid, String(err));
+  assert.equal(m.calls.length, 2);
+  assert.equal((err as StageOutputInvalid).prose, 'Here is prose.');
+
+  // An aborted signal is not retried.
+  const ac = new AbortController();
+  ac.abort();
+  const m2 = fakeModel(() => 'Here is prose.');
+  await assert.rejects(
+    callStage(MSGS, Out, { llm: llmConfig(ENV, { providers: ['gemini'] }), call: m2.call, signal: ac.signal }),
+    (e: unknown) => e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError'),
+  );
+  assert.equal(m2.calls.length, 0);
 });
 
 test('parseJsonObject takes the outermost object and nothing else', () => {

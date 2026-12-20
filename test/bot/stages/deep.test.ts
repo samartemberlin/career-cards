@@ -238,7 +238,7 @@ test('deep makes exactly two model calls, and the advisor\'s output goes to no m
 test('deep: an invalid advisor reply posts the sorry line, counted', async () => {
   const s = await setup({ advisor: 'not json' });
   assert.deepEqual(await jobDeepDive(s.ctx, {}), { text: "Sorry, the model's answer didn't check out. Try again." });
-  assert.equal(s.m.calls.length, 2);
+  assert.equal(s.m.calls.length, 3); // researcher + advisor + one retry
 });
 
 test('deep without claude → RESEARCH_UNAVAILABLE, no cap', async () => {

@@ -311,6 +311,10 @@ test('the CV never leaves in a link', async () => {
 
 // --- the router ---
 
+// 'not json' has no '{' at all: the retry gives pure prose, triggering the fallback instead of SORRY_REPLY.
+// 'two JSON objects' has '{' so noJson=false → SORRY_REPLY, same as other schema failures.
+const PROSE_ROUTER_OUTPUT_NAMES = new Set(['not json']);
+
 for (const row of ROUTER_OUTPUTS) {
   test(`invalid router output runs nothing: ${row.name}`, async () => {
     const m = fakeModel(() => row.output);
@@ -321,9 +325,14 @@ for (const row of ROUTER_OUTPUTS) {
       ALL_CALLS.push(...m.calls);
       assert.deepEqual(spy.calls, []);
       assert.deepEqual(s.starts, []);
-      assert.deepEqual(posted.map(body), [SORRY_REPLY()]);
+      if (!PROSE_ROUTER_OUTPUT_NAMES.has(row.name)) {
+        assert.deepEqual(posted.map(body), [SORRY_REPLY()]);
+      } else {
+        assert.deepEqual(posted.map(body), [row.output]);
+        assertNoExfil(posted);
+      }
       assert.equal((await pending(s)).kind, 'none');
-      assert.equal(m.calls.length, 1);
+      assert.equal(m.calls.length, 2);
     } finally {
       spy.restore();
     }

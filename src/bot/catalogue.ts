@@ -104,5 +104,7 @@ export function matchStatic(comment: string, t: Trigger): StaticMatch {
   if (rest && spec.args === NoArgs) return { kind: 'none' };
   const parsed = spec.args.safeParse(spec.textArgs(rest));
   if (parsed.success) return { kind: 'action', spec, args: parsed.data };
+  // `feedback`'s empty or over-limit text is a real usage error. All other verbs fall back to the router.
+  if (spec.id !== 'record_feedback') return { kind: 'none' };
   return { kind: 'bad_args', spec, message: `Use: ${spec.usage}` };
 }

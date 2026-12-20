@@ -1,14 +1,19 @@
-// One model call for a bot stage. No repair retry: an answer that fails the schema gets the sorry reply and runs
-// nothing, so a model steered by job text can't talk its way through a second attempt.
+// One model call per bot stage, retried once on a bad answer. The retry is safe: the
+// second answer is checked against the same schema, and code decides what runs next.
 import type { z } from 'zod';
 import { QuotaExhausted, callLLM } from '../../pipeline/llm.ts';
-import type { CallOpts, LlmConfig, Message } from '../../pipeline/llm.ts';
+import type { CallOpts, LlmConfig, Message, Usage } from '../../pipeline/llm.ts';
 import { PrivacyError } from '../../privacy.ts';
 
 export class StageOutputInvalid extends Error {
-  constructor(message: string) {
+  /** Set when both attempts gave prose with no `{` at all; unset on a schema failure against a real object. */
+  prose?: string;
+  /** True when the answer contained no `{`, distinguishing pure prose from malformed JSON. */
+  noJson: boolean;
+  constructor(message: string, opts: { noJson?: boolean } = {}) {
     super(message);
     this.name = 'StageOutputInvalid';
+    this.noJson = opts.noJson ?? false;
   }
 }
 
@@ -36,10 +41,22 @@ export function parseJsonObject(text: string): unknown {
     if (isObject(whole.v)) return whole.v;
     throw new StageOutputInvalid('the answer is JSON but not an object');
   }
-  const start = t.indexOf('{'), end = t.lastIndexOf('}');
-  const inner = start >= 0 && end > start ? tryParse(t.slice(start, end + 1)) : null;
+  const start = t.indexOf('{');
+  if (start < 0) throw new StageOutputInvalid('no JSON object in the answer', { noJson: true });
+  const end = t.lastIndexOf('}');
+  const inner = end > start ? tryParse(t.slice(start, end + 1)) : null;
   if (inner && isObject(inner.v)) return inner.v;
   throw new StageOutputInvalid('no JSON object in the answer');
+}
+
+const tokenCount = (u: Usage): number => u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0);
+
+function trySchema<T>(text: string, schema: z.ZodType<T>): T {
+  const obj = parseJsonObject(text); // throws StageOutputInvalid when no JSON object
+  const parsed = schema.safeParse(obj);
+  // Paths only: the values are model output.
+  if (!parsed.success) throw new StageOutputInvalid(`schema: ${parsed.error.issues.map((i) => i.path.join('.') || '(root)').join(', ')}`);
+  return parsed.data;
 }
 
 export async function callStage<T>(
@@ -50,13 +67,41 @@ export async function callStage<T>(
   const opts: CallOpts = { ...o.call };
   if (o.signal) opts.signal = o.signal;
   if (o.log) opts.log = o.log;
-  const r = await callLLM(o.llm, messages, opts);
-  o.log?.(`bot: model ${r.provider}/${r.model}`);
-  const parsed = schema.safeParse(parseJsonObject(r.text));
-  // Paths only: the values are model output.
-  if (!parsed.success) throw new StageOutputInvalid(`schema: ${parsed.error.issues.map((i) => i.path.join('.') || '(root)').join(', ')}`);
-  const u = r.usage;
-  return { value: parsed.data, model: r.model, tokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0) };
+
+  const r1 = await callLLM(o.llm, messages, opts);
+  o.log?.(`bot: model ${r1.provider}/${r1.model}`);
+
+  try {
+    return { value: trySchema(r1.text, schema), model: r1.model, tokens: tokenCount(r1.usage) };
+  } catch (e) {
+    if (!(e instanceof StageOutputInvalid)) throw e;
+  }
+
+  // Retry once: append the first answer as the assistant turn and ask for JSON explicitly.
+  const msgs2: Message[] = [
+    ...messages,
+    { role: 'assistant', content: r1.text },
+    { role: 'user', content: 'Answer again as one JSON object only, matching the required format.' },
+  ];
+  const r2 = await callLLM(o.llm, msgs2, opts).catch((e: unknown) => {
+    o.log?.(`bot: tokens (first call only) ${tokenCount(r1.usage)}`);
+    throw e;
+  });
+  o.log?.(`bot: model ${r2.provider}/${r2.model}`);
+  const tokens = tokenCount(r1.usage) + tokenCount(r2.usage);
+
+  let err2: StageOutputInvalid;
+  try {
+    return { value: trySchema(r2.text, schema), model: r2.model, tokens };
+  } catch (e) {
+    if (!(e instanceof StageOutputInvalid)) throw e;
+    err2 = e;
+  }
+
+  // If both answers were pure prose (no JSON object at all), attach the prose for the router's fallback.
+  const err = new StageOutputInvalid(err2.message);
+  if (err2.noJson) err.prose = r2.text.trim();
+  throw err;
 }
 
 const isAbort = (e: unknown) => e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError');
