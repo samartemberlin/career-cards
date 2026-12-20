@@ -123,6 +123,8 @@ export interface TrelloApi {
   cards(boardId: string, opts: { filter: 'open' | 'all'; checklists?: boolean; before?: string; limit?: number }): Promise<TCard[]>;
   /** Open and archived cards, paged by 1,000 */
   allCards(boardId: string): Promise<TCard[]>;
+  /** GET /lists/{id}/cards?filter=all — open and archived cards in one list */
+  listCards(listId: string): Promise<TCard[]>;
   /** GET /cards/{id} with list=true&list_fields=name */
   card(id: string): Promise<TCardWithList>;
   checklist(id: string): Promise<TChecklist>;
@@ -164,7 +166,7 @@ export interface TrelloApi {
  *  `restoreCard`, on a Jobs card the bot itself hid. */
 export type BotApi = Pick<
   TrelloApi,
-  | 'me' | 'board' | 'boardMembers' | 'lists' | 'list' | 'cards' | 'allCards' | 'card' | 'checklist' | 'labels'
+  | 'me' | 'board' | 'boardMembers' | 'lists' | 'list' | 'cards' | 'allCards' | 'listCards' | 'card' | 'checklist' | 'labels'
   | 'createLabel' | 'createList' | 'createCard' | 'comment' | 'attachText'
   | 'cardComments' | 'cardCloseActions' | 'boardComments'
 > & {

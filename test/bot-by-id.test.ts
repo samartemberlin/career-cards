@@ -71,7 +71,7 @@ function makeApi(actionFn: (id: string) => Promise<unknown>): { api: BotApi; wri
     action: actionFn,
     me: async () => BOT,
     board: noopRead, boardMembers: noopRead, lists: noopRead, list: noopRead,
-    cards: noopRead, allCards: noopRead, card: noopRead, checklist: noopRead, labels: noopRead,
+    cards: noopRead, allCards: noopRead, listCards: noopRead, card: noopRead, checklist: noopRead, labels: noopRead,
     cardComments: noopRead, cardCloseActions: noopRead, boardComments: noopRead,
     createLabel: recordWrite('createLabel'), createList: recordWrite('createList'),
     comment: recordWrite('comment'), createCard: recordWrite('createCard'),

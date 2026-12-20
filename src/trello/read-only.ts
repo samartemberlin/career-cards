@@ -25,6 +25,7 @@ export function readOnlyClient(api: BotApi): BotApi {
     list: (id) => api.list(id),
     cards: (boardId, opts) => api.cards(boardId, opts),
     allCards: (boardId) => api.allCards(boardId),
+    listCards: (listId) => api.listCards(listId),
     card: (id) => api.card(id),
     checklist: (id) => api.checklist(id),
     labels: (boardId) => api.labels(boardId),

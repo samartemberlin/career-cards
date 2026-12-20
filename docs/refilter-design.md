@@ -1,15 +1,15 @@
-# Re-filter a run's column: design
+# Re-filter open run columns: design
 
 Status: built ([refilter.ts](../src/bot/refilter.ts)).
 
 ## Why
 
-A run can write hundreds of cards into one column. The user then edits the Profiles board and wants that column
-narrowed (or widened again) without a new scan, and without losing anything for good.
+A run can write hundreds of cards into multiple columns. The user then edits the Profiles board and wants all open run
+columns narrowed (or widened again) without a new scan, and without losing anything for good.
 
 ## Goals and non-goals
 
-- **Goal:** one `/bot` command applies the *current* Profiles board to one run column's own cards. Cards that no longer
+- **Goal:** one `/bot` command applies the *current* Profiles board to every open run column. Cards that no longer
   match are hidden. Cards the command hid earlier come back when the new rules accept them.
 - **Goal:** nothing is lost. Hiding is archiving, and the bot only restores what it hid itself.
 - **Non-goal:** new jobs. The command never scans, so a column never gains a job it did not have.
@@ -18,17 +18,18 @@ narrowed (or widened again) without a new scan, and without losing anything for 
 
 ## Approaches
 
-1. **A confirmed bot command with a dry run (chosen).** `/bot refilter` on the run's status card (System › Runs) or the
-   column's ℹ️ Run card (Jobs). The bot compiles the current Profiles board, applies the filter to the column's cards,
-   replies with what it would hide and restore, and does it after `/bot yes`.
+1. **A confirmed bot command with a dry run (chosen).** `/bot refilter` on any Jobs-board card or the System board's
+   Runs status card. The bot compiles the current Profiles board, applies the filter to every open run column's cards,
+   replies with what it would hide and restore across all columns, and does it after `/bot yes`.
 2. **Re-run the pipeline for one column.** Reuses the run code, but scans the web again, so new jobs creep in and it costs
    up to an hour. Rejected: it breaks "only this column's own cards".
 3. **A Trello button or label.** No bot reply to explain the effect. Rejected: the user can't see what will change.
 
 ## Behaviour
 
-- **Which column:** the status card's run start gives the column name (`runColumnName`); on an ℹ️ Run card it is the card's
-  own list. If the column is gone, the bot says so.
+- **Which columns:** all open lists on the Jobs board whose name matches the run-column pattern (`isRunColumnName`,
+  e.g. "Nov 17 · 01:00"). Non-run lists (Applied, Rejected, etc.) are never touched. If no open run column is found,
+  the bot says so.
 - **Inputs per card:** the key line, company, title, location and description from the card (`parseJobCard`). Rules that
   need data a card doesn't hold (employment type) don't apply and never reject. Text rules see the saved description,
   which can be shorter than the posting.

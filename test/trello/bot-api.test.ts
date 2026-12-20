@@ -51,7 +51,7 @@ test('scopeUserBoards exposes no unarchive, checklist or list-close method', () 
   }
   assert.deepEqual(Object.keys(api).sort(), [
     'action', 'allCards', 'archiveCard', 'attachText', 'board', 'boardComments', 'boardMembers', 'card', 'cardCloseActions', 'cardComments',
-    'cards', 'checklist', 'comment', 'createCard', 'createLabel', 'createList', 'labels', 'list', 'lists', 'me', 'restoreCard',
+    'cards', 'checklist', 'comment', 'createCard', 'createLabel', 'createList', 'labels', 'list', 'listCards', 'lists', 'me', 'restoreCard',
   ]);
 });
 

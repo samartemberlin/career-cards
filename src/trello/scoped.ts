@@ -118,6 +118,11 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
     lists: async (boardId, filter) => { assertBoard(boardId); return api.lists(boardId, filter); },
     cards: async (boardId, opts) => { assertBoard(boardId); return api.cards(boardId, opts); },
     allCards: async (boardId) => { assertBoard(boardId); return api.allCards(boardId); },
+    listCards: async (listId) => {
+      const l = await verifyList(listId);
+      assertBoard(l.idBoard);
+      return api.listCards(listId);
+    },
     labels: async (boardId) => { assertBoard(boardId); return api.labels(boardId); },
     createLabel: async (boardId, name, color) => { assertBoard(boardId); return api.createLabel(boardId, name, color); },
     createList: async (boardId, name, pos) => { assertBoard(boardId); return api.createList(boardId, name, pos); },
@@ -238,6 +243,7 @@ export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
     list: (id) => inner.list(id),
     cards: (boardId, opts) => inner.cards(boardId, opts),
     allCards: (boardId) => inner.allCards(boardId),
+    listCards: (listId) => inner.listCards(listId),
     card: (id) => inner.card(id),
     checklist: (id) => inner.checklist(id),
     labels: (boardId) => inner.labels(boardId),

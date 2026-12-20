@@ -403,7 +403,7 @@ test('the client has no method that edits a card: cards are only created, archiv
     'action', 'addBoardMember', 'addCheckItem', 'allCards', 'attachText', 'board', 'boardComments', 'boardMembers', 'card',
     'cardCloseActions', 'cardComments', 'cards', 'checklist', 'comment',
     'createBoard', 'createCard', 'createChecklist', 'createLabel', 'createList', 'createWebhook', 'deleteWebhook', 'labels', 'list',
-    'lists', 'me', 'member', 'myOrganizations', 'organizationMembers', 'setCardClosed', 'setListClosed', 'tokenWebhooks',
+    'listCards', 'lists', 'me', 'member', 'myOrganizations', 'organizationMembers', 'setCardClosed', 'setListClosed', 'tokenWebhooks',
   ].sort(), 'a new client method: if it edits a card, it must not exist');
 });
 

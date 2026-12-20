@@ -66,6 +66,7 @@ function makeStub(opts: StubOpts = {}): { api: TrelloApi; log: CallLog } {
     list: async (id) => { log.push({ method: 'list', args: [id] }); return (opts.listResult ?? (() => makeList({ id })))(); },
     cards: async (boardId, o) => { log.push({ method: 'cards', args: [boardId, o] }); return []; },
     allCards: async (boardId) => { log.push({ method: 'allCards', args: [boardId] }); return []; },
+    listCards: async (listId) => { log.push({ method: 'listCards', args: [listId] }); return []; },
     card: async (id) => { log.push({ method: 'card', args: [id] }); return (opts.cardResult ?? (() => makeCard({ id })))(); },
     checklist: async (id) => { log.push({ method: 'checklist', args: [id] }); return (opts.checklistResult ?? (() => makeChecklist({ id })))(); },
     labels: async (boardId) => { log.push({ method: 'labels', args: [boardId] }); return []; },

@@ -106,5 +106,6 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
 function proposalText(p: Proposal): string {
   if (p.action.id === 'record_feedback') return `Post this on the Feedback card?\n${(p.action.args as { text: string }).text}`;
   if (p.action.id === 'start_run') return 'Start a manual run now?';
+  if (p.action.id === 'refilter_column') return 'Apply your current Profiles board to your run columns?';
   throw new Error(`router: no proposal text for ${p.action.id}`);
 }

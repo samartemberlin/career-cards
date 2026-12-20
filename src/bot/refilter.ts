@@ -1,4 +1,4 @@
-// `refilter`: the current Profiles board applied to one run column's own cards (docs/refilter-design.md). Hiding is
+// `refilter`: the current Profiles board applied to every open run column (docs/refilter-design.md). Hiding is
 // archiving with the bot's hide marker; only a card carrying that marker comes back.
 import { CompileFailed, CompileUnavailable } from '../compile/compile.ts';
 import { RULE_TEXT } from '../compile/filter.ts';
@@ -20,16 +20,16 @@ import { stageOpts } from './stages/handler.ts';
 
 export type RefilterPlan = { hide: { card: TCard; reason: string }[]; restore: TCard[]; unchanged: number };
 
-/** Stops starting writes this long after the handler began, inside the comment's 5-minute timeout. */
+/** Stops starting writes this long after compile and planning finish, inside the comment's 5-minute timeout. */
 export const APPLY_BUDGET_MS = 180_000;
 const EXAMPLES = 3;
 const EVIDENCE_MAX = 120;
 
-const WHERE = "`refilter` works on a run's status card in System › Runs, or on the ℹ️ Run card of its Jobs column.";
+const WHERE = "`refilter` works on any card on the Jobs board, or on a run's status card in System › Runs.";
+const NO_COLUMNS = 'No open run columns found on the Jobs board.';
 const RUN_ACTIVE = 'A run is in progress, so I changed nothing. Try `refilter` again once its status card appears.';
 const RUN_UNKNOWN = "I couldn't check whether a run is in progress, so I changed nothing. Try again in a few minutes.";
 const NOTHING = 'Nothing would change.';
-const MOVED = 'This card no longer stands for the column I proposed, so I changed nothing. Ask `refilter` again.';
 
 /** The job a card holds, as the filter sees it: no employment type, so the rules that need one never reject. */
 function jobOf(c: TCard): Job | null {
@@ -96,21 +96,10 @@ export function planText(p: RefilterPlan): string {
 
 type Column = { listId: string; name: string };
 
-/** The run column the card stands for, or the reply when it stands for none. */
-async function findColumn(ctx: CommandCtx): Promise<Column | HandlerResult> {
-  const card = await ctx.api.card(ctx.action.cardId);
-  if (card.idBoard === ctx.boards.jobs && isRunSummaryTitle(card.name)) {
-    // Only in a run column: an ℹ️ Run card dragged into the user's own list must not stand for that list.
-    const list = await ctx.api.list(card.idList);
-    if (list.closed || !isRunColumnName(list.name)) return { text: WHERE, uncounted: true };
-    return { listId: list.id, name: list.name };
-  }
-  const status = card.idBoard === ctx.boards.system && card.list.name.trim() === RUNS_LIST ? parseStatusCard(card) : null;
-  if (!status) return { text: WHERE, uncounted: true };
-  const name = runColumnName(status.start, ctx.settings.timezone);
-  const list = (await ctx.api.lists(ctx.boards.jobs, 'open')).find((l) => l.name === name);
-  if (!list) return { text: `That run's column (${name}) is not on the Jobs board any more.`, uncounted: true };
-  return { listId: list.id, name };
+/** All open run columns on the Jobs board. */
+async function findColumns(ctx: CommandCtx): Promise<Column[]> {
+  const lists = await ctx.api.lists(ctx.boards.jobs, 'open');
+  return lists.filter((l) => isRunColumnName(l.name)).map((l) => ({ listId: l.id, name: l.name }));
 }
 
 async function runActive(ctx: CommandCtx): Promise<HandlerResult | null> {
@@ -139,10 +128,11 @@ async function compileFilter(ctx: CommandCtx): Promise<((job: Job) => string | n
 }
 
 async function columnPlan(ctx: CommandCtx, col: Column, filter: (job: Job) => string | null): Promise<RefilterPlan> {
-  const cards = (await ctx.api.allCards(ctx.boards.jobs)).filter((c) => c.idList === col.listId && jobOf(c));
+  const cards = await ctx.api.listCards(col.listId);
   const comments = new Map<string, TComment[]>();
   const closes = new Map<string, TCloseAction[]>();
   for (const c of cards) {
+    if (isRunSummaryTitle(c.name) || !jobOf(c)) continue;
     // Only an open card the filter rejects or an archived one it accepts can change: the rest need no read.
     const rejected = filter(jobOf(c)!) !== null;
     if (c.closed === rejected) continue;
@@ -151,6 +141,15 @@ async function columnPlan(ctx: CommandCtx, col: Column, filter: (job: Job) => st
     if (c.closed && markedHidden(own, ctx.me.id)) closes.set(c.id, await ctx.api.cardCloseActions(c.id));
   }
   return planRefilter(cards, comments, closes, filter, { listId: col.listId, botId: ctx.me.id });
+}
+
+/** Merge per-column plans into one overall plan (for dry run display). */
+function mergePlans(plans: RefilterPlan[]): RefilterPlan {
+  return {
+    hide: plans.flatMap((p) => p.hide),
+    restore: plans.flatMap((p) => p.restore),
+    unchanged: plans.reduce((s, p) => s + p.unchanged, 0),
+  };
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -193,33 +192,61 @@ async function applyPlan(ctx: CommandCtx, p: RefilterPlan, deadline: number) {
   return r;
 }
 
+/** Returns WHERE reply when the trigger card is not on the Jobs board or the System Runs status card, else null. */
+async function checkTriggerCard(ctx: CommandCtx): Promise<HandlerResult | null> {
+  const card = await ctx.api.card(ctx.action.cardId);
+  if (card.idBoard === ctx.boards.jobs) return null;
+  if (card.idBoard === ctx.boards.system && card.list.name.trim() === RUNS_LIST && parseStatusCard(card)) return null;
+  return { text: WHERE, uncounted: true };
+}
+
 /**
- * Without `ctx.confirmed` a dry run that proposes itself for this column; confirmed, the plan is made again and carried
- * out, if the card still stands for the proposed column.
+ * Without `ctx.confirmed` a dry run that proposes itself; confirmed, the plan is made again and carried
+ * out for every open run column.
  */
-export async function refilterColumn(ctx: CommandCtx, args: unknown): Promise<HandlerResult> {
-  const deadline = Date.now() + APPLY_BUDGET_MS;
-  const col = await findColumn(ctx);
-  if ('text' in col) return col;
-  if (ctx.confirmed && (args as { list?: string }).list !== col.listId) return { text: MOVED, uncounted: true };
+export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<HandlerResult> {
+  const where = await checkTriggerCard(ctx);
+  if (where) return where;
+
   const busy = await runActive(ctx);
   if (busy) return busy;
+
   const filter = await compileFilter(ctx);
   if (typeof filter !== 'function') return filter;
-  const plan = await columnPlan(ctx, col, filter);
+
+  const columns = await findColumns(ctx);
+  if (columns.length === 0) return { text: NO_COLUMNS };
+
+  const plans = await Promise.all(columns.map((col) => columnPlan(ctx, col, filter)));
+  const merged = mergePlans(plans);
+
+  // Budget starts after compile and planning, before writes.
+  const deadline = Date.now() + APPLY_BUDGET_MS;
 
   if (!ctx.confirmed) {
-    if (!plan.hide.length && !plan.restore.length) return { text: NOTHING };
+    if (!merged.hide.length && !merged.restore.length) return { text: NOTHING };
+    const colLabel = columns.length === 1 ? columns[0]!.name : `${columns.length} run columns`;
     return {
-      text: `Re-filter ${col.name} with your current Profiles board:\n${planText(plan)}`,
-      proposal: proposal({ id: 'refilter_column', args: { list: col.listId } }, ctx.now),
+      text: `Re-filter ${colLabel} with your current Profiles board:\n${planText(merged)}`,
+      proposal: proposal({ id: 'refilter_column', args: {} }, ctx.now),
     };
   }
-  // The Profiles board or the column may have changed since the proposal, so this plan, not the proposed one, runs.
-  if (!plan.hide.length && !plan.restore.length) return { text: `${NOTHING} The column already matches your Profiles board.` };
-  const r = await applyPlan(ctx, plan, deadline);
-  const lines = [`Hid ${r.hidden} · restored ${r.restored} · unchanged ${plan.unchanged}.`];
+
+  // The Profiles board or the columns may have changed since the proposal, so this plan, not the proposed one, runs.
+  const alreadyMsg = columns.length === 1 ? 'The column already matches your Profiles board.' : 'The columns already match your Profiles board.';
+  if (!merged.hide.length && !merged.restore.length) return { text: `${NOTHING} ${alreadyMsg}` };
+  const r = { hidden: 0, restored: 0, failed: 0, left: 0 };
+  for (const plan of plans) {
+    const pr = await applyPlan(ctx, plan, deadline);
+    r.hidden += pr.hidden;
+    r.restored += pr.restored;
+    r.failed += pr.failed;
+    r.left += pr.left;
+    if (pr.left > 0) break; // budget hit, stop applying further columns
+  }
+  const lines = [`Hid ${r.hidden} · restored ${r.restored} · unchanged ${merged.unchanged}.`];
   if (r.failed) lines.push(`${r.failed} failed; the service log has details.`);
   if (r.left) lines.push(`${r.left} left undone (time limit); run \`refilter\` again for them.`);
   return { text: lines.join('\n') };
 }
+

@@ -472,6 +472,17 @@ export class FakeTrello {
       const lists = ids.map((id) => this._lists.get(id)).filter((l): l is TList => !!l);
       return ok(filter === 'all' ? lists : lists.filter((l) => !l.closed));
     }
+    // /lists/{id}/cards?filter=all
+    if ((m = /^\/lists\/([^/]+)\/cards$/.exec(path))) {
+      const listId = m[1]!;
+      const list = this._lists.get(listId);
+      if (!list) return notFound();
+      const filter = u.searchParams.get('filter') ?? 'open';
+      const ids = this._boardCardIds.get(list.idBoard) ?? [];
+      let cards = ids.map((id) => this._cards.get(id)).filter((c): c is TCard => !!c && c.idList === listId);
+      if (filter === 'open') cards = cards.filter((c) => !c.closed);
+      return ok(cards);
+    }
     if ((m = /^\/boards\/([^/]+)\/labels$/.exec(path))) {
       return ok(this._labels.get(m[1]!) ?? []);
     }
@@ -550,9 +561,11 @@ export class FakeTrello {
       }
       if (u.searchParams.get('filter') !== 'commentCard') return notFound();
       const limit = parseInt(u.searchParams.get('limit') ?? '50', 10);
+      const before = u.searchParams.get('before') ?? undefined;
       const comments = [...(this._comments.get(cardId) ?? [])];
-      comments.sort((a, b) => b.date.localeCompare(a.date));
-      return ok(comments.slice(0, limit).map((c) => this._toAction(c, cardId, card.idBoard)));
+      comments.sort((a, b) => b.date.localeCompare(a.date) || (a.id < b.id ? 1 : -1));
+      const filtered = before ? comments.filter((c) => c.id < before) : comments;
+      return ok(filtered.slice(0, limit).map((c) => this._toAction(c, cardId, card.idBoard)));
     }
 
     // /actions/{id}

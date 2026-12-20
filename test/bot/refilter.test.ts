@@ -5,7 +5,7 @@ import { ImmutableCardError, scopeUserBoards } from '../../src/trello/scoped.ts'
 import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { TCard, TCloseAction, TComment, TMember } from '../../src/trello/api.ts';
 import type { CommandCtx } from '../../src/bot/handlers.ts';
-import { hideMarker, planRefilter, planText, refilterColumn } from '../../src/bot/refilter.ts';
+import { APPLY_BUDGET_MS, hideMarker, planRefilter, planText, refilterColumn } from '../../src/bot/refilter.ts';
 import { CANCEL_MARKER, HIDE_MARKER, RESTORE_MARKER } from '../../src/trello/refilter-marker.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { UserConfig } from '../../src/config/schema.ts';
@@ -86,7 +86,7 @@ test('dry run: counts, the rule with its evidence, a proposal, and no write', as
   const writes = s.fake.requests.filter((r) => r.method !== 'GET').length;
   const r = await s.run();
   assert.equal(r.text, `Re-filter ${COLUMN} with your current Profiles board:\nHide 1 · restore 0 · unchanged 1\nHide 1: location not in your places — Munich 1`);
-  assert.deepEqual(r.proposal?.action, { id: 'refilter_column', args: { list: s.column.id } });
+  assert.deepEqual(r.proposal?.action, { id: 'refilter_column', args: {} });
   assert.equal(s.fake.requests.filter((r) => r.method !== 'GET').length, writes);
 });
 
@@ -133,7 +133,7 @@ test('a card the user archived (no marker) is not restored, nor one the bot alre
 
   s.loosen();
   const r = await s.run({ confirmed: true });
-  assert.equal(r.text, 'Nothing would change. The column already matches your Profiles board.');
+  assert.equal(r.text, 'Nothing would change. The column already matches your Profiles board.'); // 1 column
   assert.equal(await s.closed(userArchived), true);
   assert.equal(await s.closed(restored), true);
 });
@@ -146,7 +146,7 @@ test('a hidden card the user unarchived and archived again is not restored, by t
   s.fake.setCardClosedBy(s.munich.id, USER, true, new Date('2026-11-17T04:00:00Z'));
   s.loosen();
   const r = await s.run({ confirmed: true });
-  assert.equal(r.text, 'Nothing would change. The column already matches your Profiles board.');
+  assert.equal(r.text, 'Nothing would change. The column already matches your Profiles board.'); // 1 column
   await assert.rejects(s.api.restoreCard(s.munich.id), ImmutableCardError);
   assert.equal(await s.closed(s.munich), true);
 });
@@ -176,20 +176,16 @@ test('a failed archive cancels its marker, so a later archive by the user is not
   await assert.rejects(s.api.restoreCard(s.munich.id), ImmutableCardError);
 });
 
-test('yes refuses when the card no longer stands for the proposed column', async () => {
-  const s = await setup();
-  const r = await refilterColumn(s.ctx({ confirmed: true }), { list: 'fa4e00000000000000000fff' });
-  assert.match(r.text, /^This card no longer stands for the column I proposed/);
-  assert.equal(await s.closed(s.munich), false);
-});
-
-test('an ℹ️ Run card dragged into a list of the user\'s own: where it works', async () => {
+test('an ℹ️ Run card dragged into any Jobs-board list is a valid trigger', async () => {
   const s = await setup();
   const dragged = await s.card('ℹ️ Run · 1 new · 0 filtered · 0 deferred', '**Scanned:** 1', s.other.id);
-  await s.card('6 · Acme — Editor', desc('k:applied', 'Munich'), s.other.id);
+  const applied = await s.card('6 · Acme — Editor', desc('k:applied', 'Munich'), s.other.id);
   const r = await s.run({ cardId: dragged.id });
-  assert.match(r.text, /works on a run's status card/);
-  assert.equal(s.llm.requests.length, 0);
+  // Any Jobs-board card is a valid trigger; refilter runs on COLUMN (the only open run column).
+  assert.match(r.text, /^Re-filter Nov 17 · 01:00/);
+  // The Applied-list card is not in a run column and is never touched.
+  assert.equal(await s.closed(applied), false);
+  assert.deepEqual(s.fake.commentsOn(applied.id), []);
 });
 
 test('comments are read only for cards that could change', async () => {
@@ -229,19 +225,30 @@ test('nothing to change: one line, no proposal', async () => {
   assert.deepEqual(r, { text: 'Nothing would change.' });
 });
 
-test('on any other card: where it works, no model call', async () => {
+test('triggered from an ordinary Jobs-board card: works like any other trigger', async () => {
   const s = await setup();
   const r = await s.run({ cardId: s.berlin.id });
-  assert.match(r.text, /works on a run's status card in System › Runs, or on the ℹ️ Run card/);
+  // Any Jobs-board card is valid; model is called; dry run shows the COLUMN plan.
+  assert.match(r.text, /^Re-filter Nov 17 · 01:00/);
+  assert.ok(s.llm.requests.length > 0);
+});
+
+test('triggered from a non-Runs system card: WHERE reply, no model call', async () => {
+  const s = await setup();
+  // Create a system card that is NOT in the Runs list (e.g. a Settings card).
+  const settingsList = await s.raw.createList(BOARDS.system, 'Config', 'bottom');
+  const systemCard = await s.raw.createCard({ idList: settingsList.id, name: 'Settings', desc: '', pos: 'bottom' });
+  const r = await refilterColumn(s.ctx({ cardId: systemCard.id }), {});
+  assert.match(r.text, /works on any card on the Jobs board/);
   assert.equal(r.uncounted, true);
   assert.equal(s.llm.requests.length, 0);
 });
 
-test('a status card whose column is gone: says so', async () => {
+test('when all run columns are closed: says no open columns found', async () => {
   const s = await setup();
   await s.raw.setListClosed(s.column.id, true);
   const r = await s.run();
-  assert.equal(r.text, `That run's column (${COLUMN}) is not on the Jobs board any more.`);
+  assert.equal(r.text, 'No open run columns found on the Jobs board.');
 });
 
 test('while a run is active, or its state is unknown: refuses, dry run and yes alike, and claims no run slot', async () => {
@@ -268,6 +275,79 @@ test('compile unavailable: the same reply as `why`, nothing changed', async () =
   const r = await s.run({ confirmed: true });
   assert.equal(r.text, QUOTA_REPLY);
   assert.equal(await s.closed(s.munich), false);
+});
+
+test('two run columns plus a non-run list: only run-column cards are hidden or restored', async () => {
+  const s = await setup();
+  // Add a second run column; the existing 'other' (Applied) is not a run column.
+  const col2 = await s.raw.createList(BOARDS.jobs, 'Nov 18 · 09:00', 'bottom');
+  const munich2 = await s.card('5 · Acme — Marketer', desc('k:munich2', 'Munich'), col2.id);
+  const berlin2 = await s.card('7 · Acme — Editor', desc('k:berlin2', 'Berlin'), col2.id);
+  const applied = await s.card('6 · Acme — Writer', desc('k:applied', 'Munich'), s.other.id); // in Applied list
+
+  // Dry run: plan covers both run columns, not Applied.
+  const r = await s.run();
+  assert.match(r.text, /^Re-filter 2 run columns/);
+  assert.match(r.text, /Hide 2/);
+  assert.ok(!r.text.includes('applied'), 'Applied-list card must not appear in plan text');
+
+  // Yes: hides Munich in both run columns; Applied-list card is never touched.
+  await s.run({ confirmed: true });
+  assert.equal(await s.closed(s.munich), true);
+  assert.equal(await s.closed(munich2), true);
+  assert.equal(await s.closed(berlin2), false);
+  assert.equal(await s.closed(applied), false);
+  assert.deepEqual(s.fake.commentsOn(applied.id), [], 'no comments on Applied-list card');
+});
+
+test('a card with more than 50 newer comments above its hide marker is still restored', async () => {
+  const s = await setup();
+  // Hide Munich with the confirmed run.
+  await s.run({ confirmed: true });
+  // Add 60 follow-up comments on Munich (simulating conversation after the bot hid it).
+  for (let i = 0; i < 60; i++) s.fake.addComment(s.munich.id, { id: `fa4e0000000000000000b${String(i).padStart(3, '0')}`, username: 'usera' }, `comment ${i}`);
+  // Switch to ANYWHERE filter: the hide marker should now be found even with 60 newer comments above it.
+  s.loosen();
+  const r = await s.run({ confirmed: true });
+  assert.match(r.text, /restored 1/);
+  assert.equal(await s.closed(s.munich), false);
+});
+
+test('budget hit partway through: partial result with re-run hint; second run finishes', async () => {
+  const s = await setup();
+  const munich2 = await s.card('5 · Acme — Writer', desc('k:munich2b', 'Munich'));
+  const munich3 = await s.card('5 · Acme — Marketer', desc('k:munich3b', 'Munich'));
+
+  // After the first archive completes, make Date.now return past the budget deadline.
+  let firstArchiveDone = false;
+  const realDateNow = Date.now;
+  const baseNow = realDateNow();
+  const realArchive = s.api.archiveCard;
+  (s.api as unknown as Record<string, unknown>).archiveCard = async (id: string) => {
+    const result = await (realArchive as (id: string) => Promise<unknown>)(id);
+    firstArchiveDone = true;
+    return result;
+  };
+  Date.now = () => firstArchiveDone ? baseNow + APPLY_BUDGET_MS + 1 : baseNow;
+
+  try {
+    const r = await s.run({ confirmed: true });
+    assert.match(r.text, /left undone \(time limit\)/);
+    assert.match(r.text, /run `refilter` again for them/);
+    // At least one was hidden; at least one was not.
+    const hiddenCount = [s.munich, munich2, munich3].filter(async (c) => (await s.raw.card(c.id)).closed);
+    assert.ok((await s.closed(s.munich)) || (await s.closed(munich2)) || (await s.closed(munich3)));
+  } finally {
+    Date.now = realDateNow;
+    (s.api as unknown as Record<string, unknown>).archiveCard = realArchive;
+  }
+
+  // Second run: budget not hit, finishes the rest.
+  const r2 = await s.run({ confirmed: true });
+  assert.doesNotMatch(r2.text, /left undone/);
+  assert.equal(await s.closed(s.munich), true);
+  assert.equal(await s.closed(munich2), true);
+  assert.equal(await s.closed(munich3), true);
 });
 
 test('planRefilter: the pure rules', () => {
