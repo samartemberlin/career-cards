@@ -1,8 +1,8 @@
-# Claude Code uses the boards
+# Claude reads the boards (Trello MCP)
 
-**Problem:** applying (tailored CV, cover letter, interview prep) happens in Claude Code with career-ops, which cannot see the job cards, their scores or traces, or the Config board.
+**Problem:** the user crafts CVs and letters by hand in a Claude chat (or Claude Code), which cannot see the job cards, their scores or traces, or the Config board, so job text and context get copy-pasted.
 
-**What we want:** Claude Code reads job cards, Config and run results, and can comment.
+**What we want:** Claude reads and works with the boards: job cards, Config, run results, comments. The CV writing itself stays a normal chat; the MCP only gives it the Trello context.
 
 **Approach:** start with Atlassian's official Trello MCP server (https://trello.com/mcp; hosted at `https://mcp.trello.com/v1`, per-user OAuth, the same access the user has; no permanent deletes). We add only a short Claude Code skill that explains our layout: lists, the card head lines (link, trace, score), the `career-cards-key` footer, which Config card holds what, and the bot's rules (never edit card text). Our own MCP only if the official one lacks something we need.
 
