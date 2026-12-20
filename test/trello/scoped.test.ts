@@ -31,8 +31,8 @@ function makeList(overrides: Partial<TList> = {}): TList {
   return {
     id: overrides.id ?? 'list1',
     name: overrides.name ?? 'Open',
-    closed: false,
-    pos: 0,
+    closed: overrides.closed ?? false,
+    pos: overrides.pos ?? 0,
     idBoard: overrides.idBoard ?? 'board1',
   };
 }
@@ -613,5 +613,43 @@ test('moveCard does fresh lookups: card and list are looked up, then the write f
   assert.equal(cardLookups.length, 1, 'one card lookup');
   assert.equal(listLookups.length, 1, 'one list lookup');
   assert.equal(moves.length, 1, 'one write');
-  assert.ok(cardLookups[0]! && log.indexOf(cardLookups[0]!) < log.indexOf(moves[0]!), 'lookup before write');
-});;
+  assert.ok(cardLookups[0]! && log.indexOf(cardLookups[0]!) < log.indexOf(moves[0]!), 'card lookup before write');
+  assert.ok(listLookups[0]! && log.indexOf(listLookups[0]!) < log.indexOf(moves[0]!), 'list lookup before write');
+});
+
+test('moveCard with no jobsBoard in scope throws ScopeError before any lookup', async () => {
+  const { api, log } = makeStub({
+    cardResult: () => makeCard({ id: 'card1', idBoard: JOBS_BOARD }),
+    listResult: () => makeList({ id: 'list1', name: 'Closed', idBoard: JOBS_BOARD }),
+  });
+  const scoped = scopeClient(api, { boards: [JOBS_BOARD] });
+  await assert.rejects(() => scoped.moveCard('card1', 'list1'), ScopeError);
+  assert.equal(log.filter((c) => c.method === 'card').length, 0, 'no lookup when jobsBoard absent');
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 0, 'no write logged');
+});
+
+test('moveCard to a run-column-named list on the Profiles board (not Jobs board) throws ScopeError', async () => {
+  const { api, log } = makeStub({
+    cardResult: () => makeCard({ id: 'card1', idBoard: PROFILES_BOARD }),
+    listResult: () => makeList({ id: 'list1', name: 'Nov 10 · 01:00', idBoard: PROFILES_BOARD }),
+  });
+  const scoped = scopeClient(api, { boards: [JOBS_BOARD, PROFILES_BOARD], jobsBoard: JOBS_BOARD });
+  await assert.rejects(() => scoped.moveCard('card1', 'list1'), ScopeError);
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 0, 'no write when board mismatch');
+});
+
+test('moveCard to a closed target list throws ScopeError', async () => {
+  const { api, log } = makeStub({
+    cardResult: () => makeCard({ id: 'card1', idBoard: JOBS_BOARD }),
+    listResult: () => makeList({ id: 'list1', name: 'Closed', idBoard: JOBS_BOARD, closed: true }),
+  });
+  const scoped = scopeClient(api, { boards: [JOBS_BOARD, PROFILES_BOARD], jobsBoard: JOBS_BOARD });
+  await assert.rejects(() => scoped.moveCard('card1', 'list1'), ScopeError);
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 0);
+});
+
+test('moveCard accepts target list name case-insensitively (e.g. "closed" passes)', async () => {
+  const { scoped, log } = makeMoveSetup({ jobsBoard: JOBS_BOARD, listName: 'closed' });
+  await scoped.moveCard('card1', 'list1');
+  assert.equal(log.filter((c) => c.method === 'moveCard').length, 1);
+});

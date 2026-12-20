@@ -7,7 +7,7 @@
 // Id-addressed reads (card, list, checklist) do one lookup to verify the board.
 // Every write does a fresh lookup (never cached) so a card moved into Originals is caught.
 import type { BotApi, TrelloApi, TCardWithList, TList } from './api.ts';
-import { isRunColumnName } from './cards.ts';
+import { isMoveTargetName } from './cards.ts';
 
 export class ScopeError extends Error {
   readonly target: string;
@@ -153,24 +153,16 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
     },
 
     moveCard: async (cardId, listId) => {
-      // Fresh lookups: never cached.
+      if (scope.jobsBoard === undefined) throw new ScopeError(cardId);
       const c = await api.card(cardId);
       assertBoard(c.idBoard);
+      assertNotOriginals(c, cardId);
       const l = await api.list(listId);
       assertBoard(l.idBoard);
-
-      // Both must be on the Jobs board when known.
-      if (scope.jobsBoard !== undefined) {
-        if (c.idBoard !== scope.jobsBoard) throw new ScopeError(c.idBoard);
-        if (l.idBoard !== scope.jobsBoard) throw new ScopeError(l.idBoard);
-      }
-
-      // Target list name guard: only Closed, Irrelevant, run columns, or To apply (restore).
-      const name = l.name.trim();
-      if (name !== 'Closed' && name !== 'Irrelevant' && name !== 'To apply' && !isRunColumnName(name)) {
-        throw new ScopeError(listId);
-      }
-
+      if (c.idBoard !== scope.jobsBoard) throw new ScopeError(c.idBoard);
+      if (l.idBoard !== scope.jobsBoard) throw new ScopeError(l.idBoard);
+      if (l.closed) throw new ScopeError(listId);
+      if (!isMoveTargetName(l.name)) throw new ScopeError(listId);
       return api.moveCard(cardId, listId);
     },
 

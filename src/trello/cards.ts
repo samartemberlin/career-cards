@@ -237,6 +237,17 @@ export function isRunColumnName(name: string): boolean {
   return RUN_COLUMN_RE.test(name);
 }
 
+/** Normalises a list name for case-insensitive comparison: trim + lowercase. */
+export function normalizeListName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/** True when a list name is a permitted moveCard target. */
+export function isMoveTargetName(name: string): boolean {
+  const n = normalizeListName(name);
+  return n === 'closed' || n === 'irrelevant' || n === 'to apply' || isRunColumnName(name.trim());
+}
+
 // --- run summary card ----------------------------------------------------
 
 export const RUN_SUMMARY_PREFIX = 'ℹ️ Run';

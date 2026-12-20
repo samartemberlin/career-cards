@@ -1,20 +1,16 @@
 import type { TrelloApi } from './api.ts';
-import { JOB_LISTS } from './cards.ts';
+import { JOB_LISTS, normalizeListName } from './cards.ts';
 
-/** Ensures all standard Jobs lists exist on jobsBoardId.
- *  Matches by name case-insensitively; never renames or reorders existing lists.
- *  Creates any missing list at the bottom in JOB_LISTS order.
- *  Returns a map of canonical list name → list id. */
 export async function ensureJobLists(
-  api: TrelloApi,
+  api: Pick<TrelloApi, 'lists' | 'createList'>,
   jobsBoardId: string,
 ): Promise<Record<(typeof JOB_LISTS)[number], string>> {
-  const existing = await api.lists(jobsBoardId, 'all');
+  const existing = await api.lists(jobsBoardId, 'open');
 
   const result = {} as Record<(typeof JOB_LISTS)[number], string>;
 
   for (const name of JOB_LISTS) {
-    const found = existing.find((l) => l.name.trim().toLowerCase() === name.toLowerCase());
+    const found = existing.find((l) => normalizeListName(l.name) === normalizeListName(name));
     if (found) {
       result[name] = found.id;
     } else {

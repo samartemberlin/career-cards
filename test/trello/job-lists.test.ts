@@ -68,6 +68,27 @@ test('ensureJobLists: matches existing list names case-insensitively', async () 
   assert.ok(ids['To apply'], 'id must be returned for To apply');
 });
 
+test('ensureJobLists: ignores archived lists and creates a new open one', async () => {
+  const { rawApi } = setup();
+  const board = await rawApi.createBoard('Jobs', 'org1');
+  // Create all six then archive them all
+  for (const name of JOB_LISTS) {
+    const l = await rawApi.createList(board.id, name, 'bottom');
+    await rawApi.setListClosed(l.id, true);
+  }
+
+  const ids = await ensureJobLists(rawApi, board.id);
+
+  // All six should now have new (open) ids
+  const open = await rawApi.lists(board.id, 'open');
+  for (const name of JOB_LISTS) {
+    assert.ok(ids[name], `missing id for "${name}"`);
+    const found = open.find((l) => l.id === ids[name]);
+    assert.ok(found, `${name}: returned id must be an open list`);
+    assert.equal(found!.closed, false);
+  }
+});
+
 test('ensureJobLists: never renames or reorders existing lists', async () => {
   const { rawApi } = setup();
   const board = await rawApi.createBoard('Jobs', 'org1');
