@@ -19,8 +19,6 @@ export type ActionSpec = {
   usage: string;
   /** The help line: what the action tells the user. */
   about: string;
-  /** A confirm action whose handler answers with its own dry run and proposal, and acts only once confirmed. */
-  dryRun?: true;
 };
 
 export const COMPANY_TOPICS = ['about', 'openings', 'locations', 'news', 'reputation'] as const;
@@ -67,7 +65,7 @@ export const CATALOGUE: ActionSpec[] = [
   {
     id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'auto',
     args: NoArgs, textArgs: () => ({}), usage: 'refilter',
-    about: "re-applies your current Profiles to every run column: hides cards that no longer match, brings back ones it hid that match again.",
+    about: "moves cards that no longer pass your Config to Irrelevant, and back when they pass again.",
   },
 ];
 

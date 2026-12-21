@@ -419,7 +419,7 @@ test('the client has no method that edits a card: cards are only created, archiv
   const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: async () => okJson({}) });
   assert.deepEqual(Object.keys(client).sort(), [
     'action', 'addBoardMember', 'addCheckItem', 'allCards', 'attachText', 'board', 'boardComments', 'boardMembers', 'card',
-    'cardCloseActions', 'cardComments', 'cards', 'checklist', 'comment',
+    'cardComments', 'cards', 'checklist', 'comment',
     'createBoard', 'createCard', 'createChecklist', 'createLabel', 'createList', 'createWebhook', 'deleteWebhook', 'labels', 'list',
     'cardListActions', 'listCards', 'lists', 'me', 'member', 'moveCard', 'myOrganizations', 'organizationMembers', 'setCardClosed', 'setListClosed', 'tokenWebhooks',
   ].sort(), 'a new client method: if it edits a card, it must not exist');
@@ -582,20 +582,6 @@ test('cardComments default cap: 20 full pages → exactly 20 requests and 1000 r
   assert.equal(result.length, 1000);
 });
 
-test('cardCloseActions asks for the newest archive or unarchive and flattens it', async () => {
-  const clock = makeClock();
-  const action = {
-    id: 'a1', idMemberCreator: 'm1', date: '2026-11-17T02:00:00.000Z', type: 'updateCard',
-    data: { card: { id: 'c1', closed: true, name: 'x' }, old: { closed: false }, board: { id: 'b1' } }, memberCreator: { username: 'u' },
-  };
-  const { fetchImpl, calls } = makeFetch([okJson([action])]);
-  const api = createTrelloClient({ key: 'k', token: 't', fetchImpl, sleep: clock.sleep, now: clock.now });
-  assert.deepEqual(await api.cardCloseActions('c1'), [{ id: 'a1', idMemberCreator: 'm1', date: '2026-11-17T02:00:00.000Z', closed: true }]);
-  const url = calls[0]![0];
-  assert.equal(url.pathname, '/1/cards/c1/actions');
-  assert.equal(url.searchParams.get('filter'), 'updateCard:closed');
-  assert.equal(url.searchParams.get('limit'), '1');
-});
 
 test('boardComments passes since', async () => {
   const clock = makeClock();

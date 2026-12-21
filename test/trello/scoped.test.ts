@@ -80,7 +80,6 @@ function makeStub(opts: StubOpts = {}): { api: TrelloApi; log: CallLog } {
     createChecklist: async (cardId, name) => { log.push({ method: 'createChecklist', args: [cardId, name] }); return makeChecklist({ idCard: cardId, name }); },
     addCheckItem: async (checklistId, name, checked) => { log.push({ method: 'addCheckItem', args: [checklistId, name, checked] }); return { id: 'ci1', name, state: 'incomplete', pos: 0 }; },
     cardComments: async (cardId, o) => { log.push({ method: 'cardComments', args: [cardId, o] }); return []; },
-    cardCloseActions: async (cardId) => { log.push({ method: 'cardCloseActions', args: [cardId] }); return []; },
     cardListActions: async (cardId) => { log.push({ method: 'cardListActions', args: [cardId] }); return []; },
     boardComments: async (boardId, o) => { log.push({ method: 'boardComments', args: [boardId, o] }); return []; },
     moveCard: async (cardId, listId) => { log.push({ method: 'moveCard', args: [cardId, listId] }); return { id: cardId, name: '', desc: '', idList: listId, idBoard: 'board1', closed: false, pos: 0, shortUrl: 'https://trello.com/c/sample001' }; },
@@ -501,14 +500,6 @@ test('cardComments on an in-scope card passes through', async () => {
   assert.equal(log.filter((c) => c.method === 'cardComments').length, 1);
 });
 
-test('cardCloseActions: a foreign card throws ScopeError before the read; an in-scope card passes through', async () => {
-  const foreign = makeStub({ cardResult: () => makeCard({ id: 'card-other', idBoard: 'board-other' }) });
-  await assert.rejects(() => scopeClient(foreign.api, { boards: ['board1'] }).cardCloseActions('card-other'), ScopeError);
-  assert.equal(foreign.log.filter((c) => c.method === 'cardCloseActions').length, 0);
-  const own = makeStub({ cardResult: () => makeCard({ id: 'card1', idBoard: 'board1' }) });
-  await scopeClient(own.api, { boards: ['board1'] }).cardCloseActions('card1');
-  assert.equal(own.log.filter((c) => c.method === 'cardCloseActions').length, 1);
-});
 
 // --- boardComments: board-addressed, check before any request ----------------
 

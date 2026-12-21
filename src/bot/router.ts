@@ -74,7 +74,7 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
     return { text: SORRY_REPLY() };
   }
 
-  if (spec.router === 'confirm' && !spec.dryRun) {
+  if (spec.router === 'confirm') {
     try {
       const p = proposal({ id: action.id, args: action.args }, ctx.now);
       return { text: proposalText(p), proposal: p };

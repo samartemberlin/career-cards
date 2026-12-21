@@ -23,14 +23,13 @@ with the owner's agreement. Each line names where it is enforced.
 ## Trello behaviour
 
 8. **The bot is its own Trello member.** Its token belongs to a separate bot account, never the user's: own-comment
-   detection, refilter's restore and any undo read authorship from Trello history.
+   detection and refilter's restore both read authorship from Trello history.
 9. **One reply, on the card where you asked.** Each request gets its answer on that card, even when the work happened on
    other cards (a long reply may be split, each part marked).
 10. **The bot never edits text** of job cards or Config/Profiles cards. It replies in comments and tells the user what
     to change.
-11. **The bot never moves or re-sorts a card**, except archiving its own run columns' cards when a column is closed and
-    refilter's archive/restore of cards it hid itself ([refilter-design.md](docs/refilter-design.md)).
-    [bot-actions](docs/roadmap/pending/bot-actions.md) narrows this to: moves only by refresh and refilter.
+11. **The bot never moves or re-sorts a card**, except: refresh archives a closed run column's cards; refilter moves
+    non-matching cards to Irrelevant and moves them back when they pass again ([refilter-design.md](docs/refilter-design.md)).
 12. **No state outside Trello.** The bot's memory is its marker comments and Trello's own history.
 13. **Never touch a card the user moved or archived by hand**, and re-read a card right before changing it.
 14. **An unusable Profiles card stops the run before the scan**, never a fallback rule.

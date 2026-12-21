@@ -35,8 +35,8 @@ export class OriginalsWriteError extends Error {
 
 export class ImmutableCardError extends Error {
   readonly cardId: string;
-  constructor(cardId: string, why = 'the bot only changes cards it has just created') {
-    super(`Write to card ${cardId} rejected: ${why}`);
+  constructor(cardId: string) {
+    super(`Write to card ${cardId} rejected: the bot only changes cards it has just created`);
     this.name = 'ImmutableCardError';
     this.cardId = cardId;
   }
@@ -219,12 +219,6 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
       return api.cardComments(cardId, o);
     },
 
-    cardCloseActions: async (cardId) => {
-      const c = await api.card(cardId);
-      assertBoard(c.idBoard);
-      return api.cardCloseActions(cardId);
-    },
-
     cardListActions: async (cardId) => {
       const c = await api.card(cardId);
       assertBoard(c.idBoard);
@@ -283,7 +277,6 @@ export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
     moveCard: (cardId, listId) => inner.moveCard(cardId, listId),
 
     cardComments: (cardId, o) => inner.cardComments(cardId, o),
-    cardCloseActions: (cardId) => inner.cardCloseActions(cardId),
     cardListActions: (cardId) => inner.cardListActions(cardId),
     boardComments: (boardId, o) => inner.boardComments(boardId, o),
 

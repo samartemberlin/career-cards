@@ -232,7 +232,7 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
     else {
       confirms = p.pending;
       cls = capClassOf(p.pending.spec);
-      reply = () => runHandler({ ...ctx, confirmed: true }, p.pending.spec, p.pending.args, cls);
+      reply = () => runHandler(ctx, p.pending.spec, p.pending.args, cls);
     }
   } else {
     const { spec, args } = m;

@@ -9,9 +9,9 @@ import {
   TChecklistSchema,
   TCheckItemSchema,
   TCommentActionSchema,
-  TCloseActionSchema,
   TListChangeActionSchema,
 } from './api.ts';
+import type { TListChangeAction } from './api.ts';
 import type { TrelloApi, NewCard } from './api.ts';
 
 const API = 'https://api.trello.com/1';
@@ -352,14 +352,9 @@ export function createTrelloClient(o: {
       return all.slice(0, hard);
     },
 
-    cardCloseActions: (cardId) => call('GET', `/cards/${cardId}/actions`, {
-      query: { filter: 'updateCard:closed', limit: 1 },
-      schema: z.array(TCloseActionSchema),
-    }),
-
     cardListActions: (cardId) => call('GET', `/cards/${cardId}/actions`, {
       query: { filter: 'updateCard:idList', limit: 50 },
-      schema: z.array(TListChangeActionSchema),
+      schema: z.array(TListChangeActionSchema).transform((arr): TListChangeAction[] => arr.filter((x): x is TListChangeAction => x !== null)),
     }),
 
     boardComments: (boardId, o) => call('GET', `/boards/${boardId}/actions`, {

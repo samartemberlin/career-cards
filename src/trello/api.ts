@@ -102,31 +102,21 @@ export const TCommentActionSchema = z.object({
 export type TComment = z.infer<typeof TCommentActionSchema>;
 
 /** Flattened from a Trello `updateCard:idList` action: who moved a card to another list, and to which list. */
+export type TListChangeAction = { id: string; idMemberCreator: string; date: string; listAfterId: string; listAfterName: string };
 export const TListChangeActionSchema = z.object({
   id: z.string(),
   idMemberCreator: z.string(),
   date: z.string(),
   data: z.object({
-    listAfter: z.object({ id: z.string(), name: z.string() }).strip(),
+    // listAfter is absent on moveCardToBoard (inter-board moves): those entries are dropped by the caller.
+    listAfter: z.object({ id: z.string(), name: z.string() }).strip().optional(),
     listBefore: z.object({ id: z.string(), name: z.string() }).strip().optional(),
   }).strip(),
-}).strip().transform((a) => ({
-  id: a.id,
-  idMemberCreator: a.idMemberCreator,
-  date: a.date,
-  listAfterId: a.data.listAfter.id,
-  listAfterName: a.data.listAfter.name,
-}));
-export type TListChangeAction = z.infer<typeof TListChangeActionSchema>;
-
-/** Flattened from a Trello `updateCard:closed` action: who archived (`closed: true`) or unarchived a card, and when. */
-export const TCloseActionSchema = z.object({
-  id: z.string(),
-  idMemberCreator: z.string(),
-  date: z.string(),
-  data: z.object({ card: z.object({ closed: z.boolean() }).strip() }).strip(),
-}).strip().transform((a) => ({ id: a.id, idMemberCreator: a.idMemberCreator, date: a.date, closed: a.data.card.closed }));
-export type TCloseAction = z.infer<typeof TCloseActionSchema>;
+}).strip().transform((a): TListChangeAction | null =>
+  a.data.listAfter
+    ? { id: a.id, idMemberCreator: a.idMemberCreator, date: a.date, listAfterId: a.data.listAfter.id, listAfterName: a.data.listAfter.name }
+    : null
+);
 
 export interface TrelloApi {
   me(): Promise<TMember>;
@@ -163,8 +153,6 @@ export interface TrelloApi {
   addCheckItem(checklistId: string, name: string, checked?: boolean): Promise<TCheckItem>;
   /** GET /cards/{id}/actions?filter=commentCard&limit=50&memberCreator=true — newest first */
   cardComments(cardId: string, o?: { limit?: number; pageSize?: number }): Promise<TComment[]>;
-  /** GET /cards/{id}/actions?filter=updateCard:closed&limit=1 — the newest archive or unarchive, if any */
-  cardCloseActions(cardId: string): Promise<TCloseAction[]>;
   /** GET /cards/{id}/actions?filter=updateCard:idList — newest first, up to 50 */
   cardListActions(cardId: string): Promise<TListChangeAction[]>;
   /** GET /boards/{id}/actions?filter=commentCard&since=...&limit=1000 — newest first */
@@ -182,14 +170,13 @@ export interface TrelloApi {
   action(id: string): Promise<unknown>;
 }
 
-/** The only Trello surface `src/` sees. It can create, archive and comment, and cannot change an existing card:
- *  no checklists, no list close, `attachText` only on a card this same client just created, and unarchive only through
- *  `restoreCard`, on a Jobs card the bot itself hid. */
+/** The only Trello surface `src/` sees. It can create, archive, move and comment, and cannot change an existing card:
+ *  no checklists, no list close, `attachText` only on a card this same client just created. */
 export type BotApi = Pick<
   TrelloApi,
   | 'me' | 'board' | 'boardMembers' | 'lists' | 'list' | 'cards' | 'allCards' | 'listCards' | 'card' | 'checklist' | 'labels'
   | 'createLabel' | 'createList' | 'createCard' | 'comment' | 'attachText'
-  | 'cardComments' | 'cardCloseActions' | 'boardComments'
+  | 'cardComments' | 'boardComments'
 > & {
   archiveCard(cardId: string): Promise<TCard>;
   moveCard(cardId: string, listId: string): Promise<TCard>;

@@ -55,11 +55,9 @@ export type CommandCtx = {
   comments: TComment[];
   /** The research cap's refusal line, or null: for a research action the router picked, whose comment counts as `model`. */
   researchCap: () => Promise<string | null>;
-  /** Set when a `yes` runs the action: a `dryRun` action then acts instead of proposing. */
-  confirmed?: true;
 };
 
-/** `uncounted`: no model call was made, so the reply does not count against a cap. `proposal`: from a `dryRun` action. */
+/** `uncounted`: no model call was made, so the reply does not count against a cap. `proposal`: for a confirm action whose handler returns its own proposal text. */
 export type HandlerResult = { text: string; links?: string[]; uncounted?: true; proposal?: Proposal };
 export type Handler = (ctx: CommandCtx, args: unknown) => Promise<HandlerResult>;
 

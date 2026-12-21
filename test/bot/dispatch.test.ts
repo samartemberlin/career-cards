@@ -134,9 +134,9 @@ test('@samplebot last with no Runs list → No runs yet.', async () => {
 
 test('@samplebot refilter → acts immediately, no proposal', async () => {
   const s = await ready(setup());
-  const seen: (true | undefined)[] = [];
-  const restore = withHandler('refilter_column', async (ctx) => {
-    seen.push(ctx.confirmed);
+  let called = false;
+  const restore = withHandler('refilter_column', async () => {
+    called = true;
     return { text: 'Nov 17 · 01:00: out 1' };
   });
   try {
@@ -144,7 +144,7 @@ test('@samplebot refilter → acts immediately, no proposal', async () => {
     assert.equal(first.posted.length, 1);
     assert.match(body(first.posted[0]!), /Nov 17/);
     assert.equal(markerOf(first.posted[0]!).proposal, undefined, 'no proposal: refilter acts immediately');
-    assert.deepEqual(seen, [undefined]);
+    assert.ok(called, 'handler was called');
   } finally {
     restore();
   }

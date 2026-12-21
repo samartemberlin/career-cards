@@ -68,7 +68,7 @@ test('readOnlyClient: every write method throws DryRunWriteError and FakeTrello 
   assert.equal(fake.requests.length, requestsBefore, 'FakeTrello must receive no requests from write method calls');
 
   assert.deepEqual(calls.map(([m]) => m), [...WRITE_METHODS]);
-  const reads = ['action', 'me', 'board', 'boardMembers', 'lists', 'list', 'cards', 'allCards', 'listCards', 'card', 'checklist', 'labels', 'cardComments', 'cardCloseActions', 'cardListActions', 'boardComments'];
+  const reads = ['action', 'me', 'board', 'boardMembers', 'lists', 'list', 'cards', 'allCards', 'listCards', 'card', 'checklist', 'labels', 'cardComments', 'cardListActions', 'boardComments'];
   assert.deepEqual(Object.keys(roApi).sort(), [...reads, ...WRITE_METHODS].sort(), 'readOnlyClient exposes exactly BotApi');
 });
 

@@ -2,10 +2,16 @@
 import type { TComment, TListChangeAction } from './api.ts';
 
 export const MOVE_TO_IRRELEVANT_MARKER = 'career-cards: moved to Irrelevant by refilter';
+export const MOVE_BACK_MARKER = 'career-cards: moved back by refilter · passes your Config again';
 
 /** Build the full comment text: human-readable header + machine line with the origin list id. */
 export function moveMarker(reason: string, originListId: string): string {
   return `${MOVE_TO_IRRELEVANT_MARKER} · ${reason}\ncareer-cards-refilter: from=${originListId}`;
+}
+
+/** Comment posted before moving a card back from Irrelevant to its origin list. */
+export function moveBackMarker(): string {
+  return MOVE_BACK_MARKER;
 }
 
 /** Extract the origin list id from the machine line of a marker comment, or null if not present. */

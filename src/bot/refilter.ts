@@ -12,7 +12,7 @@ import type { TCard } from '../trello/api.ts';
 import { isRunColumnName, isRunSummaryTitle, normalizeListName } from '../trello/cards.ts';
 import { ensureJobLists } from '../trello/job-lists.ts';
 import {
-  moveMarker, movedToIrrelevantByBot, newestMoveMarker, parseMoveMarkerOrigin,
+  moveMarker, moveBackMarker, movedToIrrelevantByBot, newestMoveMarker, parseMoveMarkerOrigin,
 } from '../trello/refilter-marker.ts';
 import { isGuardError } from '../trello/scoped.ts';
 import { parseJobCard } from './context.ts';
@@ -34,13 +34,13 @@ const EXAMPLES = 3;
 const EVIDENCE_MAX = 120;
 
 const WHERE = "`refilter` works on any card on the Jobs board, or on a run's status card in System › Runs.";
-const NO_COLUMNS = 'No open run columns found on the Jobs board.';
 const RUN_ACTIVE = 'A run is in progress, so I changed nothing. Try `refilter` again once its status card appears.';
 const RUN_UNKNOWN = "I couldn't check whether a run is in progress, so I changed nothing. Try again in a few minutes.";
 const NOTHING = 'Nothing to change.';
 
 /** The job a card holds, as the filter sees it: no employment type, so the rules that need one never reject. */
 function jobOf(c: TCard): Job | null {
+  if (c.closed) return null; // skip archived cards
   const f = parseJobCard(c.name, c.desc);
   if (!f) return null;
   return {
@@ -104,7 +104,7 @@ async function compileFilter(ctx: CommandCtx) {
 function buildReply(
   byList: Map<string, ListCounts>,
   reasons: { reason: string }[],
-  scored: { left: number; errors: number; partial: boolean },
+  scored: { left: number; errors: number; partial: boolean; applyLeft: number; applyFailed: number },
 ): string {
   const listLines: string[] = [];
   for (const { name, out, back } of byList.values()) {
@@ -132,6 +132,8 @@ function buildReply(
   if (scored.left > 0) lines.push(`${scored.left} ${scored.left === 1 ? 'card' : 'cards'} not yet scored; run \`refilter\` again.`);
   if (scored.errors > 0) lines.push(`${scored.errors} scoring ${scored.errors === 1 ? 'error' : 'errors'}; see the service log.`);
   if (scored.partial) lines.push('Some columns were not fully scanned; run `refilter` again.');
+  if (scored.applyLeft > 0) lines.push(`${scored.applyLeft} planned ${scored.applyLeft === 1 ? 'move' : 'moves'} not done; run \`refilter\` again.`);
+  if (scored.applyFailed > 0) lines.push(`${scored.applyFailed} ${scored.applyFailed === 1 ? 'move' : 'moves'} failed; see the service log.`);
   return lines.join('\n') || NOTHING;
 }
 
@@ -151,8 +153,8 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   // Ensure standard lists (Irrelevant, To apply) exist and find run columns.
   const jobLists = await ensureJobLists(ctx.api, ctx.boards.jobs);
   const allLists = await ctx.api.lists(ctx.boards.jobs, 'open');
-  const runCols = allLists.filter((l) => isRunColumnName(l.name));
-  if (runCols.length === 0) return { text: NO_COLUMNS };
+  // Newest run columns first so they are scored/moved before older ones when the budget runs out.
+  const runCols = allLists.filter((l) => isRunColumnName(l.name)).sort((a, b) => b.name.localeCompare(a.name));
   const irrelevantListId = jobLists['Irrelevant'];
   const toApplyListId = jobLists['To apply'];
   const toApplyList = allLists.find((l) => l.id === toApplyListId);
@@ -162,7 +164,6 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   const planDeadline = Math.min(Date.now() + PLAN_BUDGET_MS, overallDeadline);
   const moveOutItems: MoveOutItem[] = [];
   const passItems: { card: TCard; job: Job; fromListId: string; fromListName: string }[] = [];
-  let columnsScanned = 0;
   let partialScan = false;
 
   for (const col of scopeCols) {
@@ -171,7 +172,7 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
     for (const card of cards) {
       if (isRunSummaryTitle(card.name)) continue;
       const job = jobOf(card);
-      if (!job) continue;
+      if (!job) continue; // null for archived cards or non-job cards
       const reason = filter(job);
       if (reason !== null) {
         moveOutItems.push({ card, fromListId: col.id, fromListName: col.name, reason });
@@ -179,16 +180,17 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
         passItems.push({ card, job, fromListId: col.id, fromListName: col.name });
       }
     }
-    columnsScanned++;
   }
 
-  // Scan Irrelevant for restore candidates.
+  // Scan Irrelevant for restore candidates (move-back candidates scored first in the scoring phase).
   type RestoreCandidate = { card: TCard; job: Job; toListId: string; toListName: string };
   const restoreCandidates: RestoreCandidate[] = [];
+  let archivedOriginCount = 0;
   if (!ctx.signal.aborted) {
     const irrelevantCards = await ctx.api.listCards(irrelevantListId);
     for (const card of irrelevantCards) {
       if (isRunSummaryTitle(card.name)) continue;
+      if (card.closed) continue; // skip archived cards in Irrelevant
       const job = jobOf(card);
       if (!job) continue;
       if (Date.now() >= planDeadline) { partialScan = true; break; }
@@ -199,38 +201,36 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
       const originListId = marker ? parseMoveMarkerOrigin(marker.text) : null;
       if (!originListId) continue;
       if (filter(job) !== null) continue; // still fails filter, stays in Irrelevant
-      const originListName = allLists.find((l) => l.id === originListId)?.name ?? originListId;
-      restoreCandidates.push({ card, job, toListId: originListId, toListName: originListName });
+      // Check the origin list is still open; if archived, skip instead of throwing a guard error.
+      const originList = allLists.find((l) => l.id === originListId);
+      if (!originList) { archivedOriginCount++; continue; }
+      restoreCandidates.push({ card, job, toListId: originListId, toListName: originList.name });
     }
   }
 
   // --- Score phase: score cards that pass the filter ---
+  // Move-back candidates first so they are not starved by the budget.
   const minScore = cfg.settings.min_score;
   const moveBackItems: MoveBackItem[] = [];
   let scoreLeft = 0;
   let scoreErrors = 0;
 
-  const scoreJobs = [...passItems.map((c) => c.job), ...restoreCandidates.map((c) => c.job)];
+  const scoreJobs = [...restoreCandidates.map((c) => c.job), ...passItems.map((c) => c.job)];
   if (scoreJobs.length > 0) {
     const { llm, signal, log, call } = stageOpts(ctx);
-    const scoreCtx = buildScoreContext({ user: cfg, profile: { rubric, cv: cfg.sharedCv }, llm, translateTitle: false });
-    const applyDeadline = Math.min(Date.now() + APPLY_BUDGET_MS, overallDeadline);
+    let scoreCtx;
+    try {
+      scoreCtx = buildScoreContext({ user: cfg, profile: { rubric, cv: cfg.sharedCv }, llm, translateTitle: false });
+    } catch (e) {
+      if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message), uncounted: true };
+      throw e;
+    }
     // Reserve half the apply budget for scoring; the other half for writes.
     const scoringDeadline = Math.min(Date.now() + Math.floor(APPLY_BUDGET_MS / 2), overallDeadline);
-    const result = await scoreAll(scoreCtx, scoreJobs, {
-      call, deadline: scoringDeadline, log, ...(signal.aborted ? {} : {}),
-    });
+    const result = await scoreAll(scoreCtx, scoreJobs, { call, deadline: scoringDeadline, log });
     scoreLeft = result.left;
     scoreErrors = result.errors.length;
     const scoreMap = new Map(result.results.map((r) => [r.key, r.score]));
-
-    for (const item of passItems) {
-      const score = scoreMap.get(item.job.key);
-      if (score !== undefined && score < minScore) {
-        moveOutItems.push({ ...item, reason: `SCORE_BELOW_MIN: "${score}/10"` });
-      }
-      // Else: not scored (budget exhausted) or score >= min_score — stays in column.
-    }
 
     for (const cand of restoreCandidates) {
       const score = scoreMap.get(cand.job.key);
@@ -240,10 +240,13 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
       }
       // Else: score < min_score — stays in Irrelevant
     }
-  } else {
-    // No scoring needed: all scope-column cards fail filter, so no passes; restore depends only on filter.
-    for (const cand of restoreCandidates) {
-      moveBackItems.push({ card: cand.card, toListId: cand.toListId, toListName: cand.toListName });
+
+    for (const item of passItems) {
+      const score = scoreMap.get(item.job.key);
+      if (score !== undefined && score < minScore) {
+        moveOutItems.push({ ...item, reason: `SCORE_BELOW_MIN: "${score}/10"` });
+      }
+      // Else: not scored (budget exhausted) or score >= min_score — stays in column.
     }
   }
 
@@ -258,9 +261,14 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   const applyDeadline = Math.min(Date.now() + APPLY_BUDGET_MS, overallDeadline);
   const reasons: { reason: string }[] = [];
   let applyFailed = 0;
+  let applyLeft = 0;
 
-  for (const item of moveOutItems) {
-    if (Date.now() >= applyDeadline || ctx.signal.aborted) break;
+  for (let i = 0; i < moveOutItems.length; i++) {
+    if (Date.now() >= applyDeadline || ctx.signal.aborted) {
+      applyLeft += moveOutItems.length - i + moveBackItems.length;
+      break;
+    }
+    const item = moveOutItems[i]!;
     try {
       const fresh = await ctx.api.card(item.card.id);
       if (fresh.closed || fresh.idList !== item.fromListId) continue; // moved or archived since
@@ -278,15 +286,20 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
     }
   }
 
-  for (const item of moveBackItems) {
-    if (Date.now() >= applyDeadline || ctx.signal.aborted) break;
+  for (let i = 0; i < moveBackItems.length; i++) {
+    if (Date.now() >= applyDeadline || ctx.signal.aborted) {
+      applyLeft += moveBackItems.length - i;
+      break;
+    }
+    const item = moveBackItems[i]!;
     try {
       // Re-read right before writing to enforce invariant 13.
       const fresh = await ctx.api.card(item.card.id);
-      if (fresh.idList !== irrelevantListId) continue; // user moved it since
+      if (fresh.closed || fresh.idList !== irrelevantListId) continue; // archived or user moved since
       const comments = await ctx.api.cardComments(item.card.id, { pageSize: 1000 });
       const listChanges = await ctx.api.cardListActions(item.card.id);
       if (!movedToIrrelevantByBot(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
+      await ctx.api.comment(item.card.id, moveBackMarker());
       await ctx.api.moveCard(item.card.id, item.toListId);
       getList(item.toListId, item.toListName).back++;
     } catch (e) {
@@ -303,9 +316,12 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
 
   const totalOut = [...byList.values()].reduce((s, v) => s + v.out, 0);
   const totalBack = [...byList.values()].reduce((s, v) => s + v.back, 0);
-  if (totalOut === 0 && totalBack === 0 && !partialScan) return { text: NOTHING };
+  if (totalOut === 0 && totalBack === 0 && !partialScan && applyLeft === 0 && archivedOriginCount === 0) return { text: NOTHING };
 
-  return {
-    text: buildReply(byList, reasons, { left: scoreLeft, errors: scoreErrors, partial: partialScan }),
-  };
+  const reply = buildReply(byList, reasons, { left: scoreLeft, errors: scoreErrors, partial: partialScan, applyLeft, applyFailed });
+  if (archivedOriginCount > 0) {
+    const n = archivedOriginCount;
+    return { text: `${reply}\n${n} ${n === 1 ? 'card' : 'cards'} stayed in Irrelevant (its origin list is archived).`.trimStart() };
+  }
+  return { text: reply };
 }

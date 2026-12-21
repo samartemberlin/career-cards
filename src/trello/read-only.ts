@@ -30,7 +30,6 @@ export function readOnlyClient(api: BotApi): BotApi {
     checklist: (id) => api.checklist(id),
     labels: (boardId) => api.labels(boardId),
     cardComments: (cardId, o) => api.cardComments(cardId, o),
-    cardCloseActions: (cardId) => api.cardCloseActions(cardId),
     cardListActions: (cardId) => api.cardListActions(cardId),
     boardComments: (boardId, o) => api.boardComments(boardId, o),
     action: (id) => api.action(id),

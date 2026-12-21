@@ -41,7 +41,7 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 | Migration from samjobs | planned (PR 6) |
 | Router, `needs`, `check`, `fit`, `cv`, `feedback` | [router.ts](../src/bot/router.ts), [stages/](../src/bot/stages/), [feedback.ts](../src/bot/feedback.ts) |
 | Research: `company` | [company.ts](../src/bot/stages/company.ts), [researcher.ts](../src/bot/stages/researcher.ts) |
-| `refilter`: the current Profiles board applied to every open run column, hiding and bringing back its own cards after `yes` | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
+| `refilter`: applies the current Profiles board + min score to every open run column and To apply; moves non-matching cards to Irrelevant and restores its own moves when they pass again | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
 
 ## Key scenarios
 

@@ -7,7 +7,7 @@ import type { TMember } from '../../src/trello/api.ts';
 import type { CommandCtx } from '../../src/bot/handlers.ts';
 import { APPLY_BUDGET_MS, HANDLER_BUDGET_MS, PLAN_BUDGET_MS, refilterColumn } from '../../src/bot/refilter.ts';
 import {
-  MOVE_TO_IRRELEVANT_MARKER, moveMarker, parseMoveMarkerOrigin,
+  MOVE_TO_IRRELEVANT_MARKER, MOVE_BACK_MARKER, moveMarker, parseMoveMarkerOrigin,
   isMoveToIrrelevantMarker, movedToIrrelevantByBot, newestMoveMarker,
 } from '../../src/trello/refilter-marker.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
@@ -245,17 +245,17 @@ test('score-based rejection: card passing filter but score < min_score moved to 
 });
 
 test('score-based no-restore: card passing filter but score < min_score stays in Irrelevant', async () => {
-  const s = await setup();
-  // Move munich to Irrelevant first.
+  // Use a mutable closure so we can change munich's score between runs.
+  let scoreForMunich = 7;
+  const s = await setup({ score: (key) => key.includes('munich') ? scoreForMunich : 7 });
+  // First run: move munich to Irrelevant (filter fails it, score doesn't matter yet).
   await s.run();
-  // Now loosen filter but score < min_score for munich.
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+  // Loosen filter so munich passes; give it a low score.
   s.loosen();
-  const lowScoreSetup = await setup({ score: (key) => key.includes('munich') ? 2 : 7 });
-  // Reuse the low-score LLM for the restore check.
-  const ctxWithLowScore = { ...s.ctx(), call: { fetchImpl: lowScoreSetup.llm.fetchImpl, retries: 0 } };
-  const compiled2 = { ...ANYWHERE };
-  const r = await refilterColumn(ctxWithLowScore, {});
-  // munich passes filter but score 2 < 4, stays in Irrelevant
+  scoreForMunich = 2; // below min_score 4
+  const r = await s.run();
+  // Filter passes but score 2 < 4 → still in Irrelevant.
   assert.equal(await s.inList(s.munich), s.irrelevant.id);
 });
 
@@ -281,11 +281,12 @@ test('run is active: refuses without changing anything', async () => {
   assert.equal(s.llm.requests.length, 0);
 });
 
-test('all run columns closed: returns no-columns reply', async () => {
+test('all run columns closed: still scans To apply and Irrelevant, returns nothing-to-change when empty', async () => {
   const s = await setup();
   await s.raw.setListClosed(s.column.id, true);
   const r = await s.run();
-  assert.equal(r.text, 'No open run columns found on the Jobs board.');
+  // No open run columns and nothing in Irrelevant to restore → nothing to change.
+  assert.equal(r.text, 'Nothing to change.');
 });
 
 test('compile unavailable: returns quota reply', async () => {
@@ -371,5 +372,150 @@ test('planning budget partial: reply mentions partial scan', async () => {
   } finally {
     Date.now = realNow;
     (s.api as unknown as Record<string, unknown>).listCards = realListCards;
+  }
+});
+
+test('archived origin list: card in Irrelevant whose origin list is archived is skipped, reply mentions it', async () => {
+  const s = await setup();
+  // First run: move munich to Irrelevant, recording column as origin.
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+  // Archive the origin column so it no longer appears in the open-lists response.
+  await s.raw.setListClosed(s.column.id, true);
+  s.loosen();
+  const r = await s.run();
+  // munich still in Irrelevant: origin list is archived.
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'stays in Irrelevant');
+  assert.match(r.text, /origin list is archived/);
+});
+
+test('archived card in Irrelevant is not moved back', async () => {
+  const s = await setup();
+  // First run: move munich to Irrelevant.
+  await s.run();
+  // Archive munich while it is in Irrelevant.
+  await s.raw.setCardClosed(s.munich.id, true);
+  s.loosen();
+  const r = await s.run();
+  // munich is archived: re-read shows closed=true, skip it.
+  assert.ok((await s.raw.card(s.munich.id)).closed, 'still archived');
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'not moved back');
+});
+
+test('move-back posts comment before moveCard', async () => {
+  const s = await setup();
+  await s.run();
+  s.loosen();
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.column.id, 'restored');
+  // Writes on munich: POST comment, then PUT move.
+  const writes = s.fake.requests.filter((q) => q.method !== 'GET' && q.path.includes(s.munich.id));
+  // First write: POST (move-to-Irrelevant comment); second: PUT (move out); third: POST (move-back comment); fourth: PUT (move back)
+  const methods = writes.map((q) => q.method);
+  const postIdx = methods.lastIndexOf('POST');
+  const putIdx = methods.lastIndexOf('PUT');
+  assert.ok(postIdx < putIdx, 'move-back comment (POST) before moveCard (PUT)');
+  // The card now carries the move-back comment.
+  const comments = s.fake.commentsOn(s.munich.id);
+  assert.ok(comments.some((t) => t === MOVE_BACK_MARKER), 'move-back marker comment found on card');
+});
+
+test('partial apply: reply mentions planned-but-not-done moves', async () => {
+  const s = await setup();
+  // Add a second failing card so there are 2 moves planned.
+  await s.card('5 · Acme — Editor', desc('k:munich2', 'Munich'));
+  const controller = new AbortController();
+  let firstMoved = false;
+  const realMoveCard = s.api.moveCard;
+  // Abort the signal after the first moveCard so the second move is never started.
+  (s.api as unknown as Record<string, unknown>).moveCard = async (cardId: string, listId: string) => {
+    const result = await (realMoveCard as (cardId: string, listId: string) => Promise<unknown>)(cardId, listId);
+    if (!firstMoved) { firstMoved = true; controller.abort(); }
+    return result;
+  };
+  try {
+    const r = await refilterColumn({ ...s.ctx(), signal: controller.signal }, {});
+    assert.match(r.text, /planned move[s]? not done.*run.*refilter.*again/si);
+  } finally {
+    (s.api as unknown as Record<string, unknown>).moveCard = realMoveCard;
+  }
+});
+
+test('user dragged card to Irrelevant with old bot marker but most recent list change by user: not restored', async () => {
+  const s = await setup();
+  // First run: bot moves munich to Irrelevant.
+  await s.run();
+  // User then moves munich out and back to Irrelevant manually (overrides bot's list action).
+  s.fake.setCardMovedBy(s.munich.id, s.column.id, USER);
+  s.fake.setCardMovedBy(s.munich.id, s.irrelevant.id, USER);
+  s.loosen();
+  await s.run();
+  // movedToIrrelevantByBot returns false (most recent into Irrelevant was by USER), no restore.
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'stays in Irrelevant: most recent move was by user');
+});
+
+test('user moved card out of Irrelevant after refilter: not moved back again', async () => {
+  const s = await setup();
+  await s.run();
+  // User moves munich from Irrelevant to To apply.
+  s.fake.setCardMovedBy(s.munich.id, s.toApply.id, USER);
+  s.loosen();
+  await s.run();
+  // fresh.idList !== irrelevantListId on re-read → skip.
+  assert.equal(await s.inList(s.munich), s.toApply.id, 'stays in user-moved location');
+});
+
+test('Applied / Interview / Rejected / Closed cards are never touched', async () => {
+  const s = await setup();
+  const applied = await s.raw.createList(BOARDS.jobs, 'Applied', 'bottom');
+  const interview = await s.raw.createList(BOARDS.jobs, 'Interview', 'bottom');
+  const rejected = await s.raw.createList(BOARDS.jobs, 'Rejected', 'bottom');
+  const closed = await s.raw.createList(BOARDS.jobs, 'Closed', 'bottom');
+  const a1 = await s.card('3 · Acme — Editor', desc('k:app', 'Munich'), applied.id);
+  const i1 = await s.card('3 · Acme — Editor', desc('k:int', 'Munich'), interview.id);
+  const r1 = await s.card('3 · Acme — Editor', desc('k:rej', 'Munich'), rejected.id);
+  const c1 = await s.card('3 · Acme — Editor', desc('k:clo', 'Munich'), closed.id);
+  await s.run();
+  assert.equal(await s.inList(a1), applied.id, 'Applied card untouched');
+  assert.equal(await s.inList(i1), interview.id, 'Interview card untouched');
+  assert.equal(await s.inList(r1), rejected.id, 'Rejected card untouched');
+  assert.equal(await s.inList(c1), closed.id, 'Closed card untouched');
+  assert.deepEqual(s.fake.commentsOn(a1.id), []);
+  assert.deepEqual(s.fake.commentsOn(i1.id), []);
+  assert.deepEqual(s.fake.commentsOn(r1.id), []);
+  assert.deepEqual(s.fake.commentsOn(c1.id), []);
+});
+
+test('score boundary: exactly min_score stays; min_score-1 moves to Irrelevant', async () => {
+  // min_score = 4; score 4 → keep, score 3 → move to Irrelevant.
+  const s = await setup({
+    score: (key) => key.includes('munich') ? 3 : key.includes('berlin') ? 4 : 7,
+  });
+  s.loosen(); // No filter rejects; only score decides.
+  await s.run();
+  assert.equal(await s.inList(s.berlin), s.column.id, 'berlin (score 4 = min_score) stays');
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich (score 3 < min_score) moves out');
+});
+
+test('re-read race on move-back: card moved out of Irrelevant between plan and apply is skipped', async () => {
+  const s = await setup();
+  await s.run(); // move munich to Irrelevant
+  s.loosen();
+  // Intercept card() re-reads to simulate munich being moved out just before apply.
+  const realCard = s.api.card;
+  (s.api as unknown as Record<string, unknown>).card = async (id: string) => {
+    const c = await (realCard as (id: string) => Promise<{ closed: boolean; idList: string; idBoard: string; name: string; id: string; desc: string; pos: number; shortUrl: string }>)(id);
+    // Simulate: someone moved munich to To apply before the bot could act.
+    return id === s.munich.id ? { ...c, idList: s.toApply.id } : c;
+  };
+  try {
+    await s.run();
+    assert.equal(await s.inList(s.munich), s.irrelevant.id, 'not moved: idList mismatch on re-read');
+    assert.deepEqual(
+      s.fake.commentsOn(s.munich.id).filter((t) => t === MOVE_BACK_MARKER), [],
+      'no move-back comment posted',
+    );
+  } finally {
+    (s.api as unknown as Record<string, unknown>).card = realCard;
   }
 });
