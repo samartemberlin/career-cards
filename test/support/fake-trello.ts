@@ -11,6 +11,7 @@ const NOT_FOUND_BODY = 'The requested resource was not found.';
 type FailEntry = { method: string; path: RegExp; status: number; remaining: number };
 
 export type CommentEntry = { id: string; idMemberCreator: string; username: string; date: string; text: string };
+type ListChangeEntry = { id: string; idMemberCreator: string; date: string; listAfterId: string; listAfterName: string };
 
 export class FakeTrello {
   // ── state ─────────────────────────────────────────────────────────────────
@@ -28,6 +29,7 @@ export class FakeTrello {
   private _orgMembers = new Map<string, TMember[]>();         // orgId → members
   private _comments = new Map<string, CommentEntry[]>();      // cardId → comment entries
   private _attachments = new Map<string, string[]>();         // cardId → names
+  private _listChanges = new Map<string, ListChangeEntry[]>(); // cardId → list-move actions
   private _actionIndex = new Map<string, { cardId: string; boardId: string; entry: CommentEntry }>();
   private _now: Date = new Date('2026-01-01T00:00:00.000Z');
 
@@ -39,7 +41,11 @@ export class FakeTrello {
 
   private _genId(): string {
     this._idSeq++;
-    return `fa4e${this._idSeq.toString(16).padStart(20, '0')}`;
+    // Mirror real Trello IDs: first 8 hex chars = creation timestamp in seconds. Base 0xfa4f0000
+    // is above the fa4e… fixture IDs so newly generated IDs always sort first in descending-id
+    // board-cards queries and sort correctly among themselves by creation order.
+    const prefix = (0xfa4f0000 + this._idSeq).toString(16);
+    return `${prefix}${'0'.repeat(16)}`;
   }
   private _genPos(): number {
     this._posSeq++;
@@ -411,13 +417,23 @@ export class FakeTrello {
           this._cards.set(card.id, updated);
           return ok(this._cardBody(updated, false));
         }
-        // The bot never edits a card: archiving is the only change it may send, so anything else fails the test.
-        if (Object.keys(body).some((k) => k !== 'closed') || typeof body.closed !== 'boolean') {
-          return new Response('the bot never edits a card', { status: 400 });
+        // moveCard: { idList }
+        if (Object.keys(body).length === 1 && typeof body.idList === 'string') {
+          const targetList = this._lists.get(body.idList);
+          if (!targetList) return notFound();
+          const updated = { ...card, idList: body.idList, idBoard: targetList.idBoard };
+          this._cards.set(card.id, updated);
+          this._recordListChange(card.id, this._me.id, body.idList, targetList.name, this._now);
+          return ok(this._cardBody(updated, false));
         }
-        const updated = { ...card, closed: body.closed };
-        this._cards.set(card.id, updated);
-        return ok(this._cardBody(updated, false));
+        // archiveCard: { closed }
+        if (Object.keys(body).length === 1 && typeof body.closed === 'boolean') {
+          const updated = { ...card, closed: body.closed };
+          this._cards.set(card.id, updated);
+          return ok(this._cardBody(updated, false));
+        }
+        // The bot never edits a card any other way.
+        return new Response('the bot never edits a card', { status: 400 });
       }
     }
 
@@ -468,6 +484,17 @@ export class FakeTrello {
       const ids = this._boardListIds.get(boardId) ?? [];
       const lists = ids.map((id) => this._lists.get(id)).filter((l): l is TList => !!l);
       return ok(filter === 'all' ? lists : lists.filter((l) => !l.closed));
+    }
+    // /lists/{id}/cards?filter=all
+    if ((m = /^\/lists\/([^/]+)\/cards$/.exec(path))) {
+      const listId = m[1]!;
+      const list = this._lists.get(listId);
+      if (!list) return notFound();
+      const filter = u.searchParams.get('filter') ?? 'open';
+      const ids = this._boardCardIds.get(list.idBoard) ?? [];
+      let cards = ids.map((id) => this._cards.get(id)).filter((c): c is TCard => !!c && c.idList === listId);
+      if (filter === 'open') cards = cards.filter((c) => !c.closed);
+      return ok(cards);
     }
     if ((m = /^\/boards\/([^/]+)\/labels$/.exec(path))) {
       return ok(this._labels.get(m[1]!) ?? []);
@@ -534,14 +561,24 @@ export class FakeTrello {
     }
     // /cards/{id}/actions?filter=commentCard
     if ((m = /^\/cards\/([^/]+)\/actions$/.exec(path))) {
-      if (u.searchParams.get('filter') !== 'commentCard') return notFound();
       const cardId = m[1]!;
       const card = this._cards.get(cardId);
       if (!card) return notFound();
+      if (u.searchParams.get('filter') === 'updateCard:idList') {
+        const limit = parseInt(u.searchParams.get('limit') ?? '50', 10);
+        const changes = [...(this._listChanges.get(cardId) ?? [])].sort((a, b) => b.date.localeCompare(a.date) || (a.id < b.id ? 1 : -1));
+        return ok(changes.slice(0, limit).map((c) => ({
+          id: c.id, idMemberCreator: c.idMemberCreator, date: c.date, type: 'updateCard',
+          data: { listAfter: { id: c.listAfterId, name: c.listAfterName } },
+        })));
+      }
+      if (u.searchParams.get('filter') !== 'commentCard') return notFound();
       const limit = parseInt(u.searchParams.get('limit') ?? '50', 10);
+      const before = u.searchParams.get('before') ?? undefined;
       const comments = [...(this._comments.get(cardId) ?? [])];
-      comments.sort((a, b) => b.date.localeCompare(a.date));
-      return ok(comments.slice(0, limit).map((c) => this._toAction(c, cardId, card.idBoard)));
+      comments.sort((a, b) => b.date.localeCompare(a.date) || (a.id < b.id ? 1 : -1));
+      const filtered = before ? comments.filter((c) => c.id < before) : comments;
+      return ok(filtered.slice(0, limit).map((c) => this._toAction(c, cardId, card.idBoard)));
     }
 
     // /actions/{id}
@@ -727,6 +764,21 @@ export class FakeTrello {
     if (!this._comments.has(cardId)) this._comments.set(cardId, []);
     this._comments.get(cardId)!.push(entry);
     return { id, idMemberCreator: author.id, username: author.username, date: d.toISOString(), text, cardId, boardId: card.idBoard };
+  }
+
+  private _recordListChange(cardId: string, idMemberCreator: string, listAfterId: string, listAfterName: string, date: Date): void {
+    if (!this._listChanges.has(cardId)) this._listChanges.set(cardId, []);
+    this._listChanges.get(cardId)!.push({ id: this._genId(), idMemberCreator, date: date.toISOString(), listAfterId, listAfterName });
+  }
+
+  /** Move a card to a list as `author` did it in Trello (records a list-change action). */
+  setCardMovedBy(cardId: string, listId: string, author: TMember, date?: Date): void {
+    const card = this._cards.get(cardId);
+    if (!card) throw new Error(`FakeTrello.setCardMovedBy: card ${cardId} not found`);
+    const list = this._lists.get(listId);
+    if (!list) throw new Error(`FakeTrello.setCardMovedBy: list ${listId} not found`);
+    this._cards.set(cardId, { ...card, idList: listId, idBoard: list.idBoard });
+    this._recordListChange(cardId, author.id, listId, list.name, date ?? this._now);
   }
 
   /** Move the fake's clock to d. POST /actions/comments will record this date. */

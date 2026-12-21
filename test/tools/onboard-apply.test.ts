@@ -316,7 +316,8 @@ describe('applyPlan', () => {
       assert.deepEqual({ ...n, desc: '' }, { ...c, desc: '' });
     }
     const bot = scopeUserBoards(clientFor(fake.fetch, 'bot'), ids);
-    assert.deepEqual(Object.keys(bot).filter((k) => /^(update|set|move|edit|rename)|^createChecklist$|^addCheckItem$/i.test(k)), []);
+    // moveCard is intentionally on BotApi (guarded to Jobs board only); other card-editing names are not.
+    assert.deepEqual(Object.keys(bot).filter((k) => k !== 'moveCard' && (/^(update|set|move|edit|rename)|^createChecklist$|^addCheckItem$/i.test(k))), []);
   });
 
   it('a checklist can only be added to a card created in this apply', async () => {

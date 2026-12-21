@@ -101,6 +101,23 @@ export const TCommentActionSchema = z.object({
 }));
 export type TComment = z.infer<typeof TCommentActionSchema>;
 
+/** Flattened from a Trello `updateCard:idList` action: who moved a card to another list, and to which list. */
+export type TListChangeAction = { id: string; idMemberCreator: string; date: string; listAfterId: string; listAfterName: string };
+export const TListChangeActionSchema = z.object({
+  id: z.string(),
+  idMemberCreator: z.string(),
+  date: z.string(),
+  data: z.object({
+    // listAfter is absent on moveCardToBoard (inter-board moves): those entries are dropped by the caller.
+    listAfter: z.object({ id: z.string(), name: z.string() }).strip().optional(),
+    listBefore: z.object({ id: z.string(), name: z.string() }).strip().optional(),
+  }).strip(),
+}).strip().transform((a): TListChangeAction | null =>
+  a.data.listAfter
+    ? { id: a.id, idMemberCreator: a.idMemberCreator, date: a.date, listAfterId: a.data.listAfter.id, listAfterName: a.data.listAfter.name }
+    : null
+);
+
 export interface TrelloApi {
   me(): Promise<TMember>;
   member(idOrUsername: string): Promise<TMember>;
@@ -114,6 +131,8 @@ export interface TrelloApi {
   cards(boardId: string, opts: { filter: 'open' | 'all'; checklists?: boolean; before?: string; limit?: number }): Promise<TCard[]>;
   /** Open and archived cards, paged by 1,000 */
   allCards(boardId: string): Promise<TCard[]>;
+  /** GET /lists/{id}/cards?filter=all — open and archived cards in one list */
+  listCards(listId: string): Promise<TCard[]>;
   /** GET /cards/{id} with list=true&list_fields=name */
   card(id: string): Promise<TCardWithList>;
   checklist(id: string): Promise<TChecklist>;
@@ -125,6 +144,7 @@ export interface TrelloApi {
   setListClosed(listId: string, closed: boolean): Promise<TList>;
   createCard(c: NewCard): Promise<TCard>;
   setCardClosed(cardId: string, closed: boolean): Promise<TCard>;
+  moveCard(cardId: string, listId: string): Promise<TCard>;
   /** text in the JSON body, not the query */
   comment(cardId: string, text: string): Promise<{ id: string }>;
   /** multipart, text/markdown */
@@ -132,7 +152,9 @@ export interface TrelloApi {
   createChecklist(cardId: string, name: string): Promise<TChecklist>;
   addCheckItem(checklistId: string, name: string, checked?: boolean): Promise<TCheckItem>;
   /** GET /cards/{id}/actions?filter=commentCard&limit=50&memberCreator=true — newest first */
-  cardComments(cardId: string, o?: { limit?: number }): Promise<TComment[]>;
+  cardComments(cardId: string, o?: { limit?: number; pageSize?: number }): Promise<TComment[]>;
+  /** GET /cards/{id}/actions?filter=updateCard:idList — newest first, up to 50 */
+  cardListActions(cardId: string): Promise<TListChangeAction[]>;
   /** GET /boards/{id}/actions?filter=commentCard&since=...&limit=1000 — newest first */
   boardComments(boardId: string, o: { since: string }): Promise<TComment[]>;
   /** PUT /boards/{id}/members/{memberId}?type=normal — adds the member as a normal member */
@@ -148,15 +170,18 @@ export interface TrelloApi {
   action(id: string): Promise<unknown>;
 }
 
-/** The only Trello surface `src/` sees. It can create, archive and comment, and cannot change an existing card:
- *  no unarchive, no checklists, no list close, and `attachText` only on a card this same client just created. */
+/** The only Trello surface `src/` sees. It can create, archive, move and comment, and cannot change an existing card:
+ *  no checklists, no list close, `attachText` only on a card this same client just created. */
 export type BotApi = Pick<
   TrelloApi,
-  | 'me' | 'board' | 'boardMembers' | 'lists' | 'list' | 'cards' | 'allCards' | 'card' | 'checklist' | 'labels'
+  | 'me' | 'board' | 'boardMembers' | 'lists' | 'list' | 'cards' | 'allCards' | 'listCards' | 'card' | 'checklist' | 'labels'
   | 'createLabel' | 'createList' | 'createCard' | 'comment' | 'attachText'
   | 'cardComments' | 'boardComments'
 > & {
   archiveCard(cardId: string): Promise<TCard>;
+  moveCard(cardId: string, listId: string): Promise<TCard>;
+  /** GET /cards/{id}/actions?filter=updateCard:idList — newest first */
+  cardListActions(cardId: string): Promise<TListChangeAction[]>;
   /** GET /actions/{id} — returns the raw action object for parseWebhook. */
   action(id: string): Promise<unknown>;
 };

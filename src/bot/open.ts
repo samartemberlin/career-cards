@@ -69,7 +69,8 @@ export async function checkOpen(
   if (liveness !== null) {
     if (liveness.result === 'active') return { verdict: 'open', reason: liveness.reason };
     if (liveness.result === 'expired') return { verdict: 'closed', reason: liveness.reason };
-    return { verdict: 'unknown', reason: liveness.reason };
+    const isBlock = liveness.code === 'access_blocked' || liveness.code === 'bot_challenge';
+    return { verdict: 'unknown', reason: liveness.reason, ...(isBlock ? { blocked: true as const } : {}) };
   }
 
   try {
@@ -93,7 +94,9 @@ export async function checkOpen(
     const ambiguous = classified.code === 'insufficient_content' || classified.code === 'listing_page';
     if (classified.result === 'expired' && !ambiguous) return { verdict: 'closed', reason: classified.reason };
     if (classified.result === 'active') return { verdict: 'open', reason: classified.reason };
-    return { verdict: 'unknown', reason: classified.reason };
+    // 403/429/503 → access_blocked; 999 is LinkedIn's block pseudo-status not covered by liveness-core.
+    const isBlock = classified.code === 'access_blocked' || classified.code === 'bot_challenge' || res.status === 999;
+    return { verdict: 'unknown', reason: classified.reason, ...(isBlock ? { blocked: true as const } : {}) };
   } catch (e) {
     if (e instanceof BlockedUrlError) {
       return { verdict: 'unknown', reason: "the posting's address isn't public" };

@@ -132,6 +132,24 @@ test('@samplebot last with no Runs list → No runs yet.', async () => {
   assert.equal(body(posted[0]!), 'No runs yet.');
 });
 
+test('@samplebot refilter → acts immediately, no proposal', async () => {
+  const s = await ready(setup());
+  let called = false;
+  const restore = withHandler('refilter_column', async () => {
+    called = true;
+    return { text: 'Nov 17 · 01:00: out 1' };
+  });
+  try {
+    const first = await say(s, '@samplebot refilter');
+    assert.equal(first.posted.length, 1);
+    assert.match(body(first.posted[0]!), /Nov 17/);
+    assert.equal(markerOf(first.posted[0]!).proposal, undefined, 'no proposal: refilter acts immediately');
+    assert.ok(called, 'handler was called');
+  } finally {
+    restore();
+  }
+});
+
 test('@samplebot run → started, starter.start(manual) called once', async () => {
   const s = await ready(setup());
   const { posted } = await say(s, '@samplebot run');
@@ -491,6 +509,7 @@ test('a timed-out handler cannot write after the timeout; its reply within the g
     const tries: [string, () => Promise<unknown>][] = [
       ['comment', () => ctx.api.comment(JOB_CARD, 'late')],
       ['createList', () => ctx.api.createList(BOARDS.system, 'late', 'bottom')],
+      ['moveCard', () => ctx.api.moveCard(JOB_CARD, 'listId')],
       ['isRunning', () => ctx.starter.isRunning()],
     ];
     for (const [name, f] of tries) await f().catch((e: Error) => { if (e.name === 'AbortError') refused.push(name); });
@@ -498,7 +517,7 @@ test('a timed-out handler cannot write after the timeout; its reply within the g
   });
   try {
     const { posted } = await say(s, '@samplebot last');
-    assert.deepEqual(refused, ['comment', 'createList', 'isRunning']);
+    assert.deepEqual(refused, ['comment', 'createList', 'moveCard', 'isRunning']);
     assert.deepEqual(s.starts, []);
     assert.deepEqual(posted.map(body), ['late answer']);
   } finally {

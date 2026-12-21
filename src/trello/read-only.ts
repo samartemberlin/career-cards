@@ -25,10 +25,12 @@ export function readOnlyClient(api: BotApi): BotApi {
     list: (id) => api.list(id),
     cards: (boardId, opts) => api.cards(boardId, opts),
     allCards: (boardId) => api.allCards(boardId),
+    listCards: (listId) => api.listCards(listId),
     card: (id) => api.card(id),
     checklist: (id) => api.checklist(id),
     labels: (boardId) => api.labels(boardId),
     cardComments: (cardId, o) => api.cardComments(cardId, o),
+    cardListActions: (cardId) => api.cardListActions(cardId),
     boardComments: (boardId, o) => api.boardComments(boardId, o),
     action: (id) => api.action(id),
 
@@ -39,5 +41,6 @@ export function readOnlyClient(api: BotApi): BotApi {
     createCard: (_c) => deny('createCard'),
     createList: (_boardId, _name, _pos) => deny('createList'),
     createLabel: (_boardId, _name, _color) => deny('createLabel'),
+    moveCard: (_cardId, _listId) => deny('moveCard'),
   };
 }

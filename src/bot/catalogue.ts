@@ -59,8 +59,14 @@ export const CATALOGUE: ActionSpec[] = [
     usage: `feedback <your words, 1 to ${FEEDBACK_MAX} characters>`,
     about: 'your words posted verbatim on the active profile\'s Feedback card.',
   },
+  simple('refresh_board', ['refresh'], 'code', 'moves cards whose posting closed to Closed.'),
   simple('show_last_run', ['last'], 'code', 'a summary of the latest run, with a link.'),
   { ...simple('start_run', ['run'], 'code', 'starts a manual run.'), router: 'confirm' },
+  {
+    id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'auto',
+    args: NoArgs, textArgs: () => ({}), usage: 'refilter',
+    about: "moves cards that no longer pass your Config to Irrelevant, and back when they pass again.",
+  },
 ];
 
 const BUILTINS = new Map<string, 'help' | 'yes' | 'no'>([['help', 'help'], ['yes', 'yes'], ['no', 'no']]);

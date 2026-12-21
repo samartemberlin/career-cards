@@ -15,7 +15,7 @@ const SEARCH = 'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/
 const POSTING = 'https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/';
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const DEFAULT_WAITS_MIN = [1, 3, 7, 15]; // between retries of a blocked request; a pipeline may run for an hour
-const DEFAULT_QUICK_RETRIES = 4; // LinkedIn's blocks are momentary; a few quick retries (seconds) exhaust them before the long-wait schedule
+export const DEFAULT_QUICK_RETRIES = 4; // LinkedIn's blocks are momentary; a few quick retries (seconds) exhaust them before the long-wait schedule
 
 export class LinkedInBlocked extends Error {}
 /** Proxy is configured but unreachable; a subclass of LinkedInBlocked so the existing stop path handles it. */

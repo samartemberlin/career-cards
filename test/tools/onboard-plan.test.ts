@@ -48,7 +48,7 @@ const full = (): Observed => observedFrom(starterLayout('usera'));
 
 describe('starter', () => {
   it('has the brief\'s lists and cards', () => {
-    assert.deepEqual(STARTER.jobs.lists.map((l) => l.name), ['To apply', 'Applied', 'Interview', 'Rejected', 'Closed', 'Dismissed']);
+    assert.deepEqual(STARTER.jobs.lists.map((l) => l.name), ['To apply', 'Applied', 'Interview', 'Rejected', 'Closed', 'Irrelevant']);
     assert.deepEqual(STARTER.profiles.lists.map((l) => [l.name, l.cards.map((c) => c.name)]), [
       ['Deal-breakers', ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words']],
       ['Nice to have', ['Company size', 'Industries I like', 'What matters to me']],

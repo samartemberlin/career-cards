@@ -9,7 +9,9 @@ import {
   TChecklistSchema,
   TCheckItemSchema,
   TCommentActionSchema,
+  TListChangeActionSchema,
 } from './api.ts';
+import type { TListChangeAction } from './api.ts';
 import type { TrelloApi, NewCard } from './api.ts';
 
 const API = 'https://api.trello.com/1';
@@ -244,6 +246,11 @@ export function createTrelloClient(o: {
       return all;
     },
 
+    listCards: (listId) => call('GET', `/lists/${listId}/cards`, {
+      query: { filter: 'all', fields: 'id,name,desc,idList,idBoard,closed,pos,shortUrl' },
+      schema: z.array(TCardSchema),
+    }),
+
     card: (id) => call('GET', `/cards/${id}`, {
       query: { fields: 'id,name,desc,idList,idBoard,closed,pos,shortUrl', list: 'true', list_fields: 'name' },
       schema: TCardWithListSchema,
@@ -295,6 +302,11 @@ export function createTrelloClient(o: {
       schema: TCardSchema,
     }),
 
+    moveCard: (cardId, listId) => call('PUT', `/cards/${cardId}`, {
+      body: { idList: listId },
+      schema: TCardSchema,
+    }),
+
     comment: (cardId, text) => call('POST', `/cards/${cardId}/actions/comments`, {
       body: { text },
       schema: z.object({ id: z.string() }).strip(),
@@ -321,9 +333,28 @@ export function createTrelloClient(o: {
       schema: TCheckItemSchema,
     }),
 
-    cardComments: (cardId, o) => call('GET', `/cards/${cardId}/actions`, {
-      query: { filter: 'commentCard', limit: o?.limit ?? 50, memberCreator: true },
-      schema: z.array(TCommentActionSchema),
+    async cardComments(cardId, o) {
+      // Paginate using `before=<action id>` (oldest id on previous page) until done or hard cap.
+      const pageSize = o?.pageSize ?? 50;
+      const hard = o?.limit ?? 1000;
+      const all: z.infer<typeof TCommentActionSchema>[] = [];
+      let before: string | undefined;
+
+      for (;;) {
+        const page = await call('GET', `/cards/${cardId}/actions`, {
+          query: { filter: 'commentCard', limit: pageSize, memberCreator: true, ...(before ? { before } : {}) },
+          schema: z.array(TCommentActionSchema),
+        });
+        all.push(...page);
+        if (page.length < pageSize || all.length >= hard) break;
+        before = page[page.length - 1]!.id;
+      }
+      return all.slice(0, hard);
+    },
+
+    cardListActions: (cardId) => call('GET', `/cards/${cardId}/actions`, {
+      query: { filter: 'updateCard:idList', limit: 50 },
+      schema: z.array(TListChangeActionSchema).transform((arr): TListChangeAction[] => arr.filter((x): x is TListChangeAction => x !== null)),
     }),
 
     boardComments: (boardId, o) => call('GET', `/boards/${boardId}/actions`, {

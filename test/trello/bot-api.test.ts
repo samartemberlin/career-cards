@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTrelloClient } from '../../src/trello/client.ts';
 import {
-  scopeUserBoards, ImmutableCardError, OriginalsWriteError, ScopeError, isGuardError,
+  scopeBotClient, scopeUserBoards, ImmutableCardError, OriginalsWriteError, ScopeError, isGuardError,
 } from '../../src/trello/scoped.ts';
 import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { BotApi, TCard, TList } from '../../src/trello/api.ts';
@@ -49,8 +49,9 @@ test('scopeUserBoards exposes no unarchive, checklist or list-close method', () 
     assert.equal(m in api, false, `${m} must not be on BotApi`);
   }
   assert.deepEqual(Object.keys(api).sort(), [
-    'action', 'allCards', 'archiveCard', 'attachText', 'board', 'boardComments', 'boardMembers', 'card', 'cardComments',
-    'cards', 'checklist', 'comment', 'createCard', 'createLabel', 'createList', 'labels', 'list', 'lists', 'me',
+    'action', 'allCards', 'archiveCard', 'attachText', 'board', 'boardComments', 'boardMembers', 'card',
+    'cardComments', 'cardListActions',
+    'cards', 'checklist', 'comment', 'createCard', 'createLabel', 'createList', 'labels', 'list', 'listCards', 'lists', 'me', 'moveCard',
   ]);
 });
 
@@ -112,3 +113,4 @@ test('archiveCard on a card of another board throws ScopeError before any write'
   assert.equal(writes(fake).length, before);
   assert.equal((await raw.card(card.id)).closed, false);
 });
+

@@ -19,6 +19,7 @@ import { catalogueForPrompt, routerMessages } from '../../src/bot/prompt.ts';
 import { SORRY_REPLY } from '../../src/bot/router.ts';
 import { QUOTA_REPLY } from '../../src/bot/stages/call.ts';
 import { buildBotMasking } from '../../src/privacy.ts';
+import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { RunTrigger } from '../../src/run/stats.ts';
 import { FakeTrello } from '../support/fake-trello.ts';
 import { commentWebhook } from '../support/webhook.ts';
@@ -267,6 +268,7 @@ test('confirm action: one proposal comment, nothing runs; @samplebot yes then ru
   assert.deepEqual(s.starts, ['manual']);
 });
 
+
 test('a router feedback proposal of 2,000 characters is one comment whose marker parses', async () => {
   const text = `${'Great team, fast replies. '.repeat(80)}`.slice(0, 2000);
   assert.equal(text.length, 2000);
@@ -510,4 +512,52 @@ test('a router-picked advisor action on a non-job card: the job-only line, one m
   assert.deepEqual(posted.map(body), ['`cv` works on job cards only.']);
   assert.deepEqual(s.m.calls.map((c) => c.stage), ['router']);
   assert.equal(parseMarker(posted[0]!)!.cls, 'model');
+});
+
+// /bot refilter → /bot yes roundtrip through handleComment.
+test('refilter dispatch roundtrip: /bot refilter acts at once, moves the dropped card to Irrelevant', async () => {
+  const RUN_LIST_ID = 'fa4e00000000000000000010'; // Nov 9 · 01:00 from jobs recording
+
+  // Compile result: keep jobs everywhere except Munich.
+  const COMPILE_JSON = JSON.stringify({
+    places: { anywhere: true, keep: [], drop: ['Munich'] },
+    employment: { keep: ['full_time'], remote_only: [] },
+    linkedin_locations: [],
+    company_exclude: [], text_exclude: [], languages: {}, years_experience: null,
+    profiles: [
+      { name: 'Content editor', search_terms: ['editor'], title_include: ['editor'], title_exclude: [],
+        examples: [{ role: 'Content editor', score: 8 }, { role: 'Online editor', score: 7 }, { role: 'Sales clerk', score: 1 }] },
+      { name: 'Copywriter', search_terms: ['copywriter'], title_include: ['copywriter'], title_exclude: [],
+        examples: [{ role: 'Copywriter', score: 8 }, { role: 'Content writer', score: 7 }, { role: 'Sales clerk', score: 1 }] },
+    ],
+    unused: [], problems: [],
+  });
+
+  // The compile stage uses callLLM directly (not callStage) so its system prompt has no "career-cards stage:" prefix.
+  const s = await setup((stage) => {
+    if (stage === '') return COMPILE_JSON;
+    // Scoring may be called with stage = 'score'; return a passing score
+    return JSON.stringify({ key: 'unknown', score: 7, reason: 'fake', flags: [] });
+  });
+
+  // Add a Munich card to the run column.
+  const munichCard = await s.api.createCard({
+    idList: RUN_LIST_ID,
+    name: '5 · Acme — Writer',
+    desc: jobCardDesc({ key: 'k:dispatch-munich', url: 'https://jobs.example.com/dm', company: 'Acme', title: 'Writer', location: 'Munich', jd: 'Write.' }).desc,
+    pos: 'bottom',
+  });
+
+  // /bot refilter acts immediately: one reply, no proposal.
+  const { posted: posted1 } = await say(s, '/bot refilter');
+  assert.equal(posted1.length, 1, 'one reply, no proposal step');
+  assert.equal(parseMarker(posted1[0]!)?.proposal, undefined, 'no proposal: refilter acts at once');
+  assert.match(body(posted1[0]!), /out \d/);
+  // Munich card moved to Irrelevant (not archived).
+  const after = await s.api.card(munichCard.id);
+  assert.equal(after.closed, false, 'card is not archived');
+  const allLists = await s.api.lists(BOARDS.jobs, 'open');
+  const irrelevantList = allLists.find((l) => l.name.toLowerCase() === 'irrelevant');
+  assert.ok(irrelevantList, 'Irrelevant list exists');
+  assert.equal(after.idList, irrelevantList!.id, 'Munich card moved to Irrelevant');
 });

@@ -115,6 +115,9 @@ function buildCountLines(v: StatusView): string[] {
   if (s.shadow.jobs) lines.push(`Shadow penalties (not applied): ${s.shadow.jobs} jobs · ${s.shadow.points} points`);
 
   lines.push(`Cards: ${s.cards.created} created · ${s.cards.failed} failed`);
+  if (s.refresh !== null) {
+    lines.push(`Refresh: ${s.refresh.moved} moved · ${s.refresh.unknown} couldn't check · ${s.refresh.left} left`);
+  }
   lines.push(`Archived: ${s.archived.archived} · failed: ${s.archived.failed} · left: ${s.archived.left}`);
 
   const modelParts = Object.entries(s.models).map(([m, n]) => `${m}: ${n}`);

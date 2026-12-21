@@ -3,6 +3,9 @@ import type { Job } from '../pipeline/keys.ts';
 import type { Facts } from '../pipeline/facts.ts';
 
 export const TITLE_MAX = 90; // what fits on a card in the board view without wrapping to five lines
+
+/** The standard Jobs board lists, in display order. */
+export const JOB_LISTS = ['To apply', 'Applied', 'Interview', 'Rejected', 'Closed', 'Irrelevant'] as const;
 export const DESC_LIMIT = 16384;
 
 // --- title helpers -------------------------------------------------------
@@ -232,6 +235,17 @@ const RUN_COLUMN_RE = /^[A-Z][a-z]{2,3} \d{1,2} · \d{2}:\d{2}$/u;
 /** True when a list name was produced by runColumnName. */
 export function isRunColumnName(name: string): boolean {
   return RUN_COLUMN_RE.test(name);
+}
+
+/** Normalises a list name for case-insensitive comparison: trim + lowercase. */
+export function normalizeListName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/** True when a list name is a permitted moveCard target. */
+export function isMoveTargetName(name: string): boolean {
+  const n = normalizeListName(name);
+  return n === 'closed' || n === 'irrelevant' || n === 'to apply' || isRunColumnName(name.trim());
 }
 
 // --- run summary card ----------------------------------------------------
