@@ -22,7 +22,7 @@ export function closedDateLabel(d: Date, timeZone: string): string {
   return `${month} ${parseInt(get('day'), 10)}`;
 }
 
-type RefreshApi = Pick<BotApi, 'lists' | 'cards' | 'comment' | 'moveCard' | 'createList' | 'card'>;
+type RefreshApi = Pick<BotApi, 'lists' | 'listCards' | 'comment' | 'moveCard' | 'createList' | 'card'>;
 
 /** Checks all cards in open run columns and "To apply".
  *  For each closed posting: comments "Posting closed on <Mon D>" then moves to Closed.
@@ -43,13 +43,9 @@ export async function refreshBoard(
 ): Promise<{ moved: TCard[]; unknown: number; checked: number; left: number }> {
   const lists = await api.lists(jobsBoardId, 'open');
 
-  const checkListIds = new Set(
-    lists
-      .filter((l) => isRunColumnName(l.name) || normalizeListName(l.name) === 'to apply')
-      .map((l) => l.id),
-  );
+  const checkLists = lists.filter((l) => isRunColumnName(l.name) || normalizeListName(l.name) === 'to apply');
 
-  if (checkListIds.size === 0) return { moved: [], unknown: 0, checked: 0, left: 0 };
+  if (checkLists.length === 0) return { moved: [], unknown: 0, checked: 0, left: 0 };
 
   // Resolve the Closed list id lazily: only if we actually need to move a card.
   let closedListId: string | null = null;
@@ -60,8 +56,14 @@ export async function refreshBoard(
     return closedListId;
   };
 
-  const allCards = await api.cards(jobsBoardId, { filter: 'open' });
-  const cards = allCards.filter((c) => checkListIds.has(c.idList) && !isRunSummaryTitle(c.name));
+  // Read each in-scope list directly (not the whole board) so we don't miss cards past Trello's
+  // 1000-card board page. listCards returns all cards in the list; keep only open non-summary ones.
+  const cards: TCard[] = [];
+  for (const list of checkLists) {
+    for (const c of await api.listCards(list.id)) {
+      if (!c.closed && !isRunSummaryTitle(c.name)) cards.push(c);
+    }
+  }
 
   const moved: TCard[] = [];
   let unknown = 0;

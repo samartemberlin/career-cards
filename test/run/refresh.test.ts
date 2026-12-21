@@ -286,3 +286,31 @@ test('refreshBoard: a checkOpen that throws counts as checked and unknown', asyn
   assert.equal(result.unknown, 3, 'threw cards count as unknown');
   assert.equal(result.moved.length, 0);
 });
+
+test('refreshBoard: closed posting past the 1000-card board page is still found via listCards', async () => {
+  // The old api.cards(board, {filter:'open'}) call was capped at 1000. Cards with smaller IDs (created
+  // earlier in the test) would fall off the end of the page once 1000 newer cards existed on the board.
+  // The fix reads each in-scope list with listCards, which is not board-paged.
+  const { inner, api } = setup();
+
+  const col = await inner.createList(JOBS_BOARD, 'Nov 10 · 01:00', 'bottom');
+  // Target card — created before the 1000 noise cards, so it has a smaller ID.
+  const target = await inner.createCard({ idList: col.id, name: '7 · A — Target', desc: makeJobDesc('https://a.example/target'), pos: 'bottom' });
+
+  // 1000 noise cards in a non-scope list push the target card past the 1000-card board page.
+  const noise = await inner.createList(JOBS_BOARD, 'Applied', 'bottom');
+  for (let i = 0; i < 1000; i++) {
+    await inner.createCard({ idList: noise.id, name: `Noise ${i}`, desc: '', pos: 'bottom' });
+  }
+
+  const result = await refreshBoard(api, JOBS_BOARD, {
+    deadline: Date.now() + 60_000,
+    timeZone: 'UTC',
+    now: () => new Date('2026-11-10T10:00:00Z'),
+    checkOpen: byUrl({ 'https://a.example/target': 'closed' }),
+    log: () => {},
+  });
+
+  assert.equal(result.moved.length, 1, 'closed posting found and moved despite being past 1000-card page');
+  assert.equal(result.moved[0]!.id, target.id);
+});
