@@ -125,6 +125,7 @@ export interface TrelloApi {
   setListClosed(listId: string, closed: boolean): Promise<TList>;
   createCard(c: NewCard): Promise<TCard>;
   setCardClosed(cardId: string, closed: boolean): Promise<TCard>;
+  moveCard(cardId: string, listId: string): Promise<TCard>;
   /** text in the JSON body, not the query */
   comment(cardId: string, text: string): Promise<{ id: string }>;
   /** multipart, text/markdown */
@@ -157,6 +158,7 @@ export type BotApi = Pick<
   | 'cardComments' | 'boardComments'
 > & {
   archiveCard(cardId: string): Promise<TCard>;
+  moveCard(cardId: string, listId: string): Promise<TCard>;
   /** GET /actions/{id} — returns the raw action object for parseWebhook. */
   action(id: string): Promise<unknown>;
 };

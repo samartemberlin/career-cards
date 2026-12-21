@@ -395,6 +395,24 @@ test('a timed-out attempt is retried like a network error (GET)', async () => {
   assert.equal(callCount, 2);
 });
 
+// --- moveCard ---------------------------------------------------------------
+
+test('moveCard: PUT /cards/{id} body contains idList, response is TCard', async () => {
+  const cardBody = { id: 'card1', name: 'Job', desc: '', idList: 'list2', idBoard: 'board1', closed: false, pos: 100, shortUrl: 'https://trello.com/c/abc' };
+  const { fetchImpl, calls } = makeFetch([okJson(cardBody)]);
+  const clock = makeClock();
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl, sleep: clock.sleep, now: clock.now });
+  const card = await client.moveCard('card1', 'list2');
+  assert.equal(card.id, 'card1');
+  assert.equal(card.idList, 'list2');
+  assert.equal(calls.length, 1);
+  const [url, init] = calls[0]!;
+  assert.ok(String(url).includes('/cards/card1'), 'URL must reference the card id');
+  assert.equal((init as RequestInit).method, 'PUT');
+  const body = JSON.parse((init as RequestInit).body as string) as Record<string, unknown>;
+  assert.deepEqual(body, { idList: 'list2' });
+});
+
 // --- no card edits -------------------------------------------------------
 
 test('the client has no method that edits a card: cards are only created, archived, commented on or given attachments', () => {
@@ -403,7 +421,7 @@ test('the client has no method that edits a card: cards are only created, archiv
     'action', 'addBoardMember', 'addCheckItem', 'allCards', 'attachText', 'board', 'boardComments', 'boardMembers', 'card',
     'cardComments', 'cards', 'checklist', 'comment',
     'createBoard', 'createCard', 'createChecklist', 'createLabel', 'createList', 'createWebhook', 'deleteWebhook', 'labels', 'list',
-    'lists', 'me', 'member', 'myOrganizations', 'organizationMembers', 'setCardClosed', 'setListClosed', 'tokenWebhooks',
+    'lists', 'me', 'member', 'moveCard', 'myOrganizations', 'organizationMembers', 'setCardClosed', 'setListClosed', 'tokenWebhooks',
   ].sort(), 'a new client method: if it edits a card, it must not exist');
 });
 
