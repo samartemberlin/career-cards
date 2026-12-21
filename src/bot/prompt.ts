@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Message } from '../pipeline/llm.ts';
 import { PrivacyError, isBotMasking } from '../privacy.ts';
 import type { BotMasking } from '../privacy.ts';
-import type { CardContext, JobFields } from './context.ts';
+import type { CardContext } from './context.ts';
 import { z } from 'zod';
 import { CATALOGUE, REPLY_MAX } from './catalogue.ts';
 import type { ActionSpec } from './catalogue.ts';
@@ -49,7 +49,6 @@ export const STAGE_LINE = (name: string): string => `career-cards stage: ${name}
 
 /** `created` is `YYYY-MM-DD`, from the card id's timestamp. */
 export type EarlierPosting = { title: string; created: string; closed: boolean };
-export type ReaderInput = { job: JobFields; earlier: EarlierPosting[]; today: string };
 
 // A cast or a spread object passes the type check, so the brand is checked again here.
 function checkMasking(m: BotMasking): BotMasking {
@@ -57,36 +56,9 @@ function checkMasking(m: BotMasking): BotMasking {
   return m;
 }
 
-/** The reader sees the job card only: no CV, no rubric, no conversation. */
-export function readerMessages(kind: 'legit' | 'needs', input: ReaderInput, masking: BotMasking): Message[] {
-  const mask = checkMasking(masking).details;
-  const nonce = newNonce();
-  const { job } = input;
-  const jobText = [
-    `Company: ${job.company}`,
-    `Title: ${job.title}`,
-    `Link: ${job.url}`,
-    `Location: ${job.location}`,
-    `Posted: ${job.posted}`,
-    `Deadline: ${job.deadline}`,
-    '',
-    job.jd,
-  ].join('\n');
-  const parts = [`Today: ${input.today}`, untrusted('JOB', mask(jobText), nonce)];
-  if (kind === 'legit') {
-    const lines = input.earlier.map((e) => `- ${e.created}: ${e.title}${e.closed ? ' (archived)' : ''}`);
-    parts.push(untrusted('EARLIER_CARDS', mask(lines.length ? lines.join('\n') : '(none)'), nonce));
-  }
-  return [
-    { role: 'system', content: `${STAGE_LINE(`reader/${kind}`)}\n${loadPrompt(`reader-${kind}`)}` },
-    { role: 'user', content: parts.join('\n\n') },
-  ];
-}
-
 const ARGS_SHAPE: Partial<Record<string, string>> = {
   explain_filter: '{"link": an http(s) URL}',
   refilter_column: '{}',
-  start_run: '{}',
 };
 
 function argsShape(spec: ActionSpec): string {

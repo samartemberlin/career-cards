@@ -58,6 +58,13 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
   const spec = CATALOGUE.find((s) => s.id === action.id)!;
   ctx.log(`router picked ${spec.id} on ${ctx.action.id}`);
 
+  // Side-effect actions (start_run, refresh_board, refilter_column) only run when the user's own words ask for them.
+  // Planted job text that talks the gullible model into picking one is refused with a shortcut hint.
+  if (spec.covers && !spec.covers.test(request)) {
+    ctx.log(`router covers mismatch on ${ctx.action.id}: ${spec.id}`);
+    return { text: `To do that, write \`${t.keyword} ${spec.verbs[0]!}\`.` };
+  }
+
   // A link the router passes on must be one the user wrote: a link planted in card text or an earlier reply can't
   // make the bot fetch it.
   const args = action.args as { link?: unknown };

@@ -15,25 +15,13 @@ function settings(allowed: string[]): CardSpec {
   };
 }
 
-/** The template cards (questions only, so the run refuses until they are answered), plus the profile's Feedback card. */
-function profiles(): BoardLayout {
-  const starter = starterProfiles();
-  return {
-    ...starter,
-    lists: starter.lists.map((l) => (l.name !== 'My profile' ? l : {
-      ...l,
-      cards: [...l.cards, { name: 'Feedback', desc: 'Job feedback for this profile arrives here as comments.' }],
-    })),
-  };
-}
-
 function layout(allowed: string[]): Record<'jobs' | 'profiles' | 'system', BoardLayout> {
   return {
     jobs: {
       labels: [],
       lists: JOB_LISTS.map((name) => ({ name, cards: [] })),
     },
-    profiles: profiles(),
+    profiles: starterProfiles(),
     system: {
       labels: [],
       lists: [

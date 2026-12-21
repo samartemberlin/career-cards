@@ -196,9 +196,7 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
 
   const m = matchStatic(a.text, trigger);
   d.onVerb?.(m.kind === 'none' ? '(router)' : m.kind === 'builtin' ? m.name : m.spec.verbs[0]!);
-  if (m.kind === 'bad_args') {
-    reply = async () => ({ text: m.message, cls });
-  } else if (m.kind === 'none') {
+  if (m.kind === 'none') {
     // The one model cap covers the router call and whatever action it picks.
     cls = 'model';
     reply = async () => {

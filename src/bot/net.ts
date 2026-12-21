@@ -2,7 +2,6 @@ import { fetchJd } from '../pipeline/jd.ts';
 import { safeFetch, safeFetchLike } from '../net/safe-fetch.ts';
 import type { UrlGuard } from '../net/safe-fetch.ts';
 import type { Env } from '../pipeline/llm.ts';
-import { CAREER_OPS_DIR } from '../run/scan.ts';
 import { checkOpen } from './open.ts';
 import type { NetDeps, OpenResult } from './handlers.ts';
 import { DEFAULT_QUICK_RETRIES } from '../pipeline/sources/linkedin.ts';

@@ -4,14 +4,14 @@ import { z } from 'zod';
 import { afterTrigger } from './command.ts';
 import type { Trigger } from './command.ts';
 
-export type Stage = 'code' | 'reader' | 'advisor' | 'researcher';
+export type Stage = 'code' | 'reader' | 'advisor';
 
 export type ActionSpec = {
   id: string;
   /** The English verb first, then aliases. Matched case-insensitively. */
   verbs: string[];
   stage: Stage;
-  router: 'auto' | 'confirm';
+  router: 'auto';
   args: z.ZodType;
   /** Turns the text after a static verb into the input for `args`. */
   textArgs: (rest: string) => unknown;
@@ -19,6 +19,9 @@ export type ActionSpec = {
   usage: string;
   /** The help line: what the action tells the user. */
   about: string;
+  /** When set, the router may only pick this action when the user's request matches this regexp.
+   *  Planted job text that talks the gullible model into picking the action is refused. */
+  covers?: RegExp;
 };
 
 export const REPLY_MAX = 4000;
@@ -40,13 +43,16 @@ export const CATALOGUE: ActionSpec[] = [
     usage: 'why <link>',
     about: 'why a job you found elsewhere has no card. Or just ask "why didn\'t I get this?" on a card.',
   },
-  simple('refresh_board', ['refresh'], 'code', 'moves cards whose posting closed to Closed.'),
+  { ...simple('refresh_board', ['refresh'], 'code', 'moves cards whose posting closed to Closed.'),
+    covers: /refresh|tidy|clean\s+up|closed|update\s+the\s+board/i },
   simple('show_last_run', ['last'], 'code', 'a summary of the latest run, with a link.'),
-  simple('start_run', ['run'], 'code', 'starts a manual run.'),
+  { ...simple('start_run', ['run'], 'code', 'starts a manual run.'),
+    covers: /search|run|scan|look\s+for|find.*job/i },
   {
     id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'auto',
     args: NoArgs, textArgs: () => ({}), usage: 'refilter',
     about: "moves cards that no longer pass your Config to Irrelevant, and back when they pass again.",
+    covers: /refilter|filter\s+again|re-?apply|apply\s+my\s+(profile|config)|changed\s+my\s+(profile|config)/i,
   },
 ];
 
@@ -67,8 +73,7 @@ export type RouterOutput = z.infer<typeof RouterOutputSchema>;
 export type StaticMatch =
   | { kind: 'builtin'; name: 'help' }
   | { kind: 'action'; spec: ActionSpec; args: unknown }
-  | { kind: 'none' }
-  | { kind: 'bad_args'; spec: ActionSpec; message: string };
+  | { kind: 'none' };
 
 /** A comment that starts with the keyword or `@<botUsername>`, then a verb. Anything that isn't a full static command is `none` and goes to the router. */
 export function matchStatic(comment: string, t: Trigger): StaticMatch {

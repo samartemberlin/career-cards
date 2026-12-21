@@ -9,8 +9,7 @@ import { isGuardError } from '../trello/scoped.ts';
 import type { Settings, UserConfig } from '../config/schema.ts';
 import { explainFilter } from './why.ts';
 import { refilterColumn } from './refilter.ts';
-import type { Proposal } from './marker.ts';
-import { parseJobKey, parseJobLink, isRunColumnName, isRunSummaryTitle, normalizeListName } from '../trello/cards.ts';
+import { parseJobKey, parseJobLink, isRunColumnName, normalizeListName } from '../trello/cards.ts';
 import { ensureJobLists } from '../trello/job-lists.ts';
 import { refreshBoard, closedDateLabel } from '../run/refresh.ts';
 import { makeCardCheck } from './net.ts';
@@ -47,28 +46,14 @@ export type CommandCtx = {
   comments: TComment[];
 };
 
-/** `uncounted`: no model call was made, so the reply does not count against a cap. `proposal`: unused after Task 6; kept for backward-compat on HandlerResult. */
-export type HandlerResult = { text: string; links?: string[]; uncounted?: true; proposal?: Proposal };
+/** `uncounted`: no model call was made, so the reply does not count against a cap. */
+export type HandlerResult = { text: string; links?: string[]; uncounted?: true };
 export type Handler = (ctx: CommandCtx, args: unknown) => Promise<HandlerResult>;
 
-/** Parses the deferred-by breakdown line from an ℹ️ Run card's description, e.g. "LinkedIn description cap: 2 · fetch cap: 1". */
+/** Parses the deferred line written by statusDesc, e.g. "Deferred: 3 (LinkedIn description cap: 2 · fetch cap: 1)". */
 function parseDeferredLine(desc: string): string | null {
-  const lines = desc.split('\n');
-  // The deferredByParts line, when present, comes right after the "**Deferred:**" line and contains " · " or a known label.
-  const deferredIdx = lines.findIndex((l) => l.startsWith('**Deferred:**'));
-  if (deferredIdx < 0) return null;
-  const next = lines[deferredIdx + 1]?.trim();
-  if (!next) return null;
-  // Sanity check: the line should contain at least one known deferred-by label.
-  const knownLabels = ['LinkedIn description cap', 'fetch cap', 'out of time', 'scoring cap'];
-  if (!knownLabels.some((label) => next.includes(label))) return null;
-  return next;
-}
-
-/** Total deferred count from the ℹ️ Run card title, e.g. "ℹ️ Run · 5 new · 3 filtered · 3 deferred" → 3. */
-function parseDeferredCount(title: string): number | null {
-  const m = /(\d+) deferred/.exec(title);
-  return m ? parseInt(m[1]!, 10) : null;
+  const m = /^(Deferred: \d+ \(.+\))$/m.exec(desc);
+  return m ? m[1]! : null;
 }
 
 async function showLastRun(ctx: CommandCtx): Promise<HandlerResult> {
@@ -80,26 +65,7 @@ async function showLastRun(ctx: CommandCtx): Promise<HandlerResult> {
   const last = cards.find((c) => parseStatusCard(c) !== null);
   if (!last) return { text: 'No runs yet.' };
 
-  // Check the Jobs board for the deferred-by breakdown from the most recent ℹ️ Run card.
-  const deferredLine = await (async () => {
-    try {
-      const jobsLists = await ctx.api.lists(ctx.boards.jobs, 'open');
-      // Run columns sort by pos ascending (leftmost = most recent).
-      const runCols = jobsLists.filter((l) => !l.closed && isRunColumnName(l.name)).sort((a, b) => a.pos - b.pos);
-      if (!runCols.length) return null;
-      const jobCards = await ctx.api.listCards(runCols[0]!.id);
-      // Cards at the top (smallest pos) are most recent; sort ascending to find the latest summary first.
-      const summaryCard = [...jobCards].sort((a, b) => a.pos - b.pos).find((c) => isRunSummaryTitle(c.name));
-      if (!summaryCard) return null;
-      const byLine = parseDeferredLine(summaryCard.desc);
-      const count = parseDeferredCount(summaryCard.name);
-      if (!byLine || count === null) return null;
-      return `Deferred: ${count} (${byLine})`;
-    } catch {
-      return null;
-    }
-  })();
-
+  const deferredLine = parseDeferredLine(last.desc);
   const text = deferredLine ? `Last run: ${last.name}\n${last.shortUrl}\n${deferredLine}` : `Last run: ${last.name}\n${last.shortUrl}`;
   return { text, links: [last.shortUrl] };
 }
@@ -119,7 +85,7 @@ async function checkPosting(ctx: CommandCtx, _args: unknown): Promise<HandlerRes
   const card = await ctx.api.card(ctx.action.cardId);
   const key = parseJobKey(card.desc);
   const link = parseJobLink(card.desc);
-  if (!key || !link) return { text: '`check` works on a job card.' };
+  if (!key || !link) return { text: '`check` works on a job card.', uncounted: true };
 
   const result = await ctx.net.checkOpen(link);
 

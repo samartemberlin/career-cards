@@ -52,7 +52,7 @@ describe('starter', () => {
     assert.deepEqual(STARTER.profiles.lists.map((l) => [l.name, l.cards.map((c) => c.name)]), [
       ['Deal-breakers', ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words']],
       ['Nice to have', ['Company size', 'Industries I like', 'What matters to me']],
-      ['My profile', ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip", 'Active', 'Feedback']],
+      ['My profile', ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip", 'Active']],
       ['About me', ['CV', 'Personal details']],
     ]);
     assert.deepEqual(STARTER.system.lists.map((l) => [l.name, l.cards.map((c) => c.name)]), [
@@ -292,8 +292,8 @@ async function built(o: { personal?: string[]; botMember?: boolean } = {}): Prom
     for (const ls of layout[r].lists) {
       const list = await raw.createList(b.id, ls.name, 'bottom');
       for (const cs of ls.cards) {
-        const answer = r !== 'profiles' || !o.personal || cs.name === 'Feedback' ? ''
-          : cs.name === 'Personal details' ? o.personal.join('\n') : cs.name === 'Active' ? '' : SAMPLE_ANSWERS.get(cs.name)!;
+        const answer = r !== 'profiles' || !o.personal
+          ? '' : cs.name === 'Personal details' ? o.personal.join('\n') : cs.name === 'Active' ? '' : SAMPLE_ANSWERS.get(cs.name)!;
         const card = await raw.createCard({ idList: list.id, name: cs.name, desc: answer ? `${cs.desc}\n${answer}` : cs.desc, pos: 'bottom' });
         for (const cls of cs.checklists ?? []) {
           const cl = await raw.createChecklist(card.id, cls.name);

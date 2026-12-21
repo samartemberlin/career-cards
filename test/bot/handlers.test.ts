@@ -31,13 +31,12 @@ function setup(starter: RunStarter = { isRunning: async () => false, start: asyn
   return { fake, raw, ctx, logs };
 }
 
-const statusDesc = (iso: string) => `Scanned 9\n\ncareer-cards-run: ${iso} ok`;
-
-// "Nov 9 · 01:00" run column in the jobs fixture — smallest pos = most recent
-const JOBS_RUN_LIST = 'fa4e00000000000000000010';
-const makeSummaryDesc = (deferredByLine: string | null) =>
-  ['**Scanned:** 10', '**New:** 5', '**Filtered:** 3', '**Deferred:** 3 (picked up by the next run)',
-    ...(deferredByLine ? [deferredByLine] : [])].join('\n');
+const statusDesc = (iso: string, deferredLine?: string) => [
+  'Scanned 9',
+  ...(deferredLine ? [deferredLine] : []),
+  '',
+  `career-cards-run: ${iso} ok`,
+].join('\n');
 
 test('show_last_run: the top status card in Runs, skipping cards without the contract line', async () => {
   const s = setup();
@@ -57,27 +56,18 @@ test('show_last_run: a Runs list without status cards, or no Runs list → No ru
   assert.deepEqual(await HANDLERS['show_last_run']!(s.ctx, {}), { text: 'No runs yet.' });
 });
 
-test('show_last_run: includes deferred-by breakdown when the ℹ️ Run card has it', async () => {
+test('show_last_run: 0 new cards and deferred > 0 — status card shows its own breakdown', async () => {
   const s = setup();
-  const statusCard = await s.raw.createCard({ idList: RUNS_LIST, name: 'latest', desc: statusDesc('2026-11-11T00:00:00.000Z'), pos: 'top' });
-  // ℹ️ Run card in Jobs board run column, with a deferred-by line
-  await s.raw.createCard({
-    idList: JOBS_RUN_LIST, name: 'ℹ️ Run · 5 new · 3 filtered · 3 deferred',
-    desc: makeSummaryDesc('LinkedIn description cap: 2 · fetch cap: 1'), pos: 'top',
-  });
+  const deferredLine = 'Deferred: 3 (LinkedIn description cap: 2 · fetch cap: 1)';
+  const statusCard = await s.raw.createCard({ idList: RUNS_LIST, name: 'latest', desc: statusDesc('2026-11-11T00:00:00.000Z', deferredLine), pos: 'top' });
   const result = await HANDLERS['show_last_run']!(s.ctx, {});
-  assert.equal(result.text, `Last run: latest\n${statusCard.shortUrl}\nDeferred: 3 (LinkedIn description cap: 2 · fetch cap: 1)`);
+  assert.equal(result.text, `Last run: latest\n${statusCard.shortUrl}\n${deferredLine}`);
   assert.deepEqual(result.links, [statusCard.shortUrl]);
 });
 
-test('show_last_run: no deferred line when ℹ️ Run card absent or no deferredBy', async () => {
+test('show_last_run: no deferred line when status card has none', async () => {
   const s = setup();
   const statusCard = await s.raw.createCard({ idList: RUNS_LIST, name: 'latest', desc: statusDesc('2026-11-11T00:00:00.000Z'), pos: 'top' });
-  // ℹ️ Run card with no deferredBy line
-  await s.raw.createCard({
-    idList: JOBS_RUN_LIST, name: 'ℹ️ Run · 5 new · 3 filtered · 0 deferred',
-    desc: makeSummaryDesc(null), pos: 'top',
-  });
   const result = await HANDLERS['show_last_run']!(s.ctx, {});
   assert.equal(result.text, `Last run: latest\n${statusCard.shortUrl}`);
 });

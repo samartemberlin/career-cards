@@ -28,7 +28,6 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FETCH_MCP_CONFIG, FETCH_TOOL } from '../net/fetch-tool.ts';
 
 export type Env = Record<string, string | undefined>;
 export type Message = { role: 'system' | 'user' | 'assistant'; content: string };
@@ -244,12 +243,10 @@ export type SpawnLike = (cmd: string, args: string[], options: SpawnOptions) => 
 //   --strict-mcp-config         "Only use MCP servers from --mcp-config": none, or only our fetch tool's
 //   --allowedTools <tools...>   tools allowed without a permission prompt (none can be answered in -p mode)
 // Re-check these when the CLI is upgraded: a renamed flag must not silently re-enable tools.
-// `web` has no WebFetch: it runs inside the CLI, unguarded. Pages are read through FETCH_TOOL instead.
 // `--restricted` is left out until a test shows the pinned CLI accepts it: an unknown flag would make every claude
 // call fail.
 export const MODEL_TOOL_FLAGS = {
   none: ['--tools', '', '--strict-mcp-config'],
-  web: ['--tools', 'WebSearch', '--mcp-config', FETCH_MCP_CONFIG, '--strict-mcp-config', '--allowedTools', `WebSearch,${FETCH_TOOL}`],
 } as const satisfies Record<string, readonly string[]>;
 
 export type ModelProcessOpts = {
@@ -257,7 +254,7 @@ export type ModelProcessOpts = {
   /** The child's whole environment, passed as given: never merged with process.env. */
   env: Record<string, string>;
   cwd: string;
-  tools: 'none' | 'web';
+  tools: 'none';
   spawnImpl?: SpawnLike;
   /** Kills the child; the promise rejects with the abort reason. */
   signal?: AbortSignal;

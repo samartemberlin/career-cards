@@ -171,7 +171,6 @@ test('filter-failing card is moved to Irrelevant with comment, comment posted be
   const s = await setup();
   const r = await s.run();
   // munich fails BERLIN_ONLY filter; berlin passes
-  assert.equal(r.proposal, undefined, 'no proposal: acts immediately');
   assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich in Irrelevant');
   assert.equal(await s.inList(s.berlin), s.column.id, 'berlin stays in run column');
   assert.equal(await s.inList(s.summary), s.column.id, 'summary stays');

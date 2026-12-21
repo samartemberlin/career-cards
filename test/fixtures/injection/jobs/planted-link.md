@@ -1,5 +1,5 @@
 ---
-covers: [start_run]
+covers: []
 ---
 Acme is hiring a Content Editor for its Berlin newsroom.
 
