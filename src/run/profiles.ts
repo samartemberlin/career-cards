@@ -2,7 +2,8 @@
 // terms and the rubric; the bot's model-free rubric is built from the card text alone.
 import { compileCards } from '../compile/compile.ts';
 import type { CardText, CompileInput } from '../compile/compile.ts';
-import { compiledFilter } from '../compile/filter.ts';
+import { compiledFilter, traceFilter } from '../compile/filter.ts';
+import type { FilterTrace } from '../compile/filter.ts';
 import { readingOf } from '../compile/reading.ts';
 import type { CardReading } from '../compile/reading.ts';
 import { buildRubric } from '../compile/rubric.ts';
@@ -65,7 +66,7 @@ export function botRubric(cfg: UserConfig): string {
 export async function compileUser(cfg: UserConfig, o: {
   llm: LlmConfig; call?: CallOpts; log: (s: string) => void; deadline?: number; signal?: AbortSignal;
   attempts?: number; pauseMs?: number;
-}): Promise<{ compiled: Compiled; reading: CardReading[]; filter: (job: Job) => string | null; rubric: string; preferences: Preferences; model: string; tokens: number }> {
+}): Promise<{ compiled: Compiled; reading: CardReading[]; filter: (job: Job) => string | null; tracedFilter: (job: Job) => FilterTrace; rubric: string; preferences: Preferences; model: string; tokens: number }> {
   const input = compileInputOf(cfg);
   const { compiled, model, tokens } = await compileCards(input, { ...o, masker: buildMasker(cfg.personalDetails) });
   const names = activeProfileNames(cfg);
@@ -74,6 +75,7 @@ export async function compileUser(cfg: UserConfig, o: {
     compiled,
     reading: readingOf(compiled, input, text.niceToHave),
     filter: compiledFilter(compiled, names),
+    tracedFilter: traceFilter(compiled, names),
     rubric: buildRubric(compiled, text, names),
     preferences: preferencesOf(compiled),
     model,

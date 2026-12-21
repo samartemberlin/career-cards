@@ -306,8 +306,9 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
       {
         fetchJd: deps.fetchJd, ctx, extractor: deps.extractor ?? loadExtractor(), log,
         ...(deps.call ? { call: deps.call } : {}), preferences: rules.preferences,
+        tracedFilter: rules.tracedFilter,
       },
-      { cap, deadline, today: isoDateIn(start, tz), dryRun: opts.dryRun },
+      { cap, deadline, today: isoDateIn(start, tz), dryRun: opts.dryRun, minScore: settings.min_score },
       stats,
     );
 

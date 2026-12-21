@@ -35,7 +35,7 @@ const ORIGINALS_LIST = 'fa4e00000000000000000440';
 const SETTINGS = {
   timezone: 'UTC',
   providers: ['gemini'] as ['gemini'],
-  scoring_cap: 150,
+  scoring_cap: 150, min_score: 4,
   linkedin: false,
   allowed_members: [], bot_keyword: '/bot',
   caps: { model_per_day: 30, model_per_card_per_day: 8, research_per_day: 10, static_per_day: 100 },

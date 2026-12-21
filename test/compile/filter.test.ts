@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compiledFilter, isRemote, normEmployment, RULE_TEXT } from '../../src/compile/filter.ts';
+import { compiledFilter, isRemote, normEmployment, RULE_TEXT, traceFilter } from '../../src/compile/filter.ts';
 import type { Compiled, CompiledProfile } from '../../src/compile/schema.ts';
 import type { Job } from '../../src/pipeline/keys.ts';
 
@@ -245,3 +245,64 @@ for (const location of ['US · Germany', 'UK / Germany', 'US | Europe', 'United 
     assert.equal(filter(c)(job({ location })), null);
   });
 }
+
+// --- traceFilter ---
+
+test('RULE_TEXT: SCORE_BELOW_MIN exists', () => {
+  assert.equal(RULE_TEXT['SCORE_BELOW_MIN'], 'score below your minimum');
+});
+
+test('traceFilter: passing job returns null reason, profile name, and passed entries', () => {
+  const c = compiled({
+    employment: { keep: ['full_time'] },
+    text_exclude: ['unpaid'],
+    profiles: [{
+      name: 'Climate',
+      search_terms: ['Projektmanager'],
+      title_include: ['Projektmanager'],
+      title_exclude: [],
+      examples: [],
+    }],
+  });
+  const tf = traceFilter(c, ['Climate']);
+  const result = tf(job({
+    location: 'Berlin, Germany',
+    title: 'Projektmanager Klimaschutz',
+    employment_type: 'FULL_TIME',
+    jd: 'Some job text',
+  }));
+  assert.equal(result.reason, null);
+  assert.equal(result.profile, 'Climate');
+  assert.ok(result.passed.some((p) => /^place ".+" \(kept\)$/.test(p)), 'expected a place entry');
+  assert.ok(result.passed.includes('no excluded words'), 'expected no-excluded-words entry');
+  assert.ok(result.passed.some((p) => /\(accepted\)$/.test(p)), 'expected an employment entry');
+  assert.ok(result.passed.some((p) => /^title ".+" \(role\)$/.test(p)), 'expected a title entry');
+});
+
+test('traceFilter: no location → no place entry in passed', () => {
+  const c = compiled({
+    profiles: [{ ...BASE_PROFILE, name: 'Editor', title_include: ['editor'], title_exclude: [], search_terms: [], examples: [] }],
+  });
+  const tf = traceFilter(c, ['Editor']);
+  const result = tf(job({}));
+  assert.equal(result.reason, null);
+  assert.ok(!result.passed.some((p) => p.includes('(kept)')), 'no place entry when no location');
+});
+
+test('traceFilter: rejection returns reason, null profile, empty passed', () => {
+  const tf = traceFilter(compiled(), ['Editor']);
+  const result = tf(job({ location: 'Tokyo' }));
+  assert.ok(result.reason !== null);
+  assert.equal(result.profile, null);
+  assert.deepEqual(result.passed, []);
+});
+
+test('traceFilter: compiledFilter returns traceFilter().reason (same behaviour)', () => {
+  const c = compiled();
+  const cf = compiledFilter(c, ['Editor']);
+  const tf = traceFilter(c, ['Editor']);
+  const j1 = job({ location: 'Berlin' });
+  const j2 = job({ location: 'Tokyo' });
+  assert.equal(cf(j1), tf(j1).reason);
+  assert.equal(cf(j2), tf(j2).reason);
+});

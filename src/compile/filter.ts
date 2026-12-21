@@ -9,9 +9,16 @@ export const RULE_TEXT: Record<string, string> = {
   PLACE_NOT_KEPT: 'location not in your places',
   EMPLOYMENT: 'employment type not accepted',
   REMOTE_NEEDS: 'remote employment type not accepted',
+  SCORE_BELOW_MIN: 'score below your minimum',
   TEXT_EXCLUDED: 'excluded word or phrase found',
   TITLE_EXCLUDED: 'title contains excluded word',
   TITLE_NOT_INCLUDED: 'title does not match any included role',
+};
+
+export type FilterTrace = {
+  reason: string | null;
+  profile: string | null;
+  passed: string[];
 };
 
 export function isRemote(location: string): boolean {
@@ -62,49 +69,59 @@ export function normEmployment(raw: string | undefined): (typeof EMPLOYMENT)[num
   return [...matched][0]!;
 }
 
-/** `null` when some active profile accepts the job; else `RULE_ID: "evidence"` (first profile's reason). */
-export function compiledFilter(c: Compiled, activeProfiles: string[]): (job: Job) => string | null {
+/** Returns the trace of filter checks for a job: reason (null = accepted), which profile accepted, what passed. */
+export function traceFilter(c: Compiled, activeProfiles: string[]): (job: Job) => FilterTrace {
   const activeLower = new Set(activeProfiles.map(n => n.toLowerCase()));
   const active = c.profiles.filter(p => activeLower.has(p.name.toLowerCase()));
 
-  return (job: Job): string | null => {
+  return (job: Job): FilterTrace => {
     const loc = job.location ?? '';
 
     // 1. COMPANY_EXCLUDED
     for (const phrase of c.company_exclude) {
       const hit = findPhrase(job.company, phrase, 'word');
-      if (hit !== null) return `COMPANY_EXCLUDED: "${hit}"`;
+      if (hit !== null) return { reason: `COMPANY_EXCLUDED: "${hit}"`, profile: null, passed: [] };
     }
 
-    // 2. PLACE_DROPPED — evidence is the whole location
+    const passed: string[] = [];
+
+    // 2. PLACE_DROPPED
     if (!hasWantedPlace(loc, c.places)) {
       for (const phrase of c.places.drop) {
-        if (findPhrase(loc, phrase, 'word') !== null) return `PLACE_DROPPED: "${loc}"`;
+        if (findPhrase(loc, phrase, 'word') !== null) return { reason: `PLACE_DROPPED: "${loc}"`, profile: null, passed: [] };
       }
     }
 
-    // 3. PLACE_NOT_KEPT — location present, anywhere false, no keep phrase matches
+    // 3. PLACE_NOT_KEPT
     if (loc && !c.places.anywhere) {
-      const kept = c.places.keep.some(phrase => findPhrase(loc, phrase, 'word') !== null);
-      if (!kept) return `PLACE_NOT_KEPT: "${loc}"`;
+      let keptBy: string | null = null;
+      for (const phrase of c.places.keep) {
+        if (findPhrase(loc, phrase, 'word') !== null) { keptBy = phrase; break; }
+      }
+      if (!keptBy) return { reason: `PLACE_NOT_KEPT: "${loc}"`, profile: null, passed: [] };
+      passed.push(`place "${keptBy}" (kept)`);
     }
 
     // 4. EMPLOYMENT
     const emp = normEmployment(job.employment_type);
-    if (c.employment.keep.length > 0 && emp !== null && !c.employment.keep.includes(emp)) {
-      return `EMPLOYMENT: "${emp}"`;
+    if (c.employment.keep.length > 0 && emp !== null) {
+      if (!c.employment.keep.includes(emp)) return { reason: `EMPLOYMENT: "${emp}"`, profile: null, passed: [] };
+      passed.push(`${emp.replace('_', '-')} (accepted)`);
     }
 
     // 5. REMOTE_NEEDS
-    if (loc && isRemote(loc) && c.employment.remote_only.length > 0 && emp !== null && !c.employment.remote_only.includes(emp)) {
-      return `REMOTE_NEEDS: "${emp}"`;
+    if (loc && isRemote(loc) && c.employment.remote_only.length > 0 && emp !== null) {
+      if (!c.employment.remote_only.includes(emp)) return { reason: `REMOTE_NEEDS: "${emp}"`, profile: null, passed: [] };
     }
 
-    // 6. TEXT_EXCLUDED — evidence is the matched slice
+    // 6. TEXT_EXCLUDED — only record "no excluded words" when the list is non-empty
     const textHay = `${job.title}\n${job.jd ?? ''}`;
-    for (const phrase of c.text_exclude) {
-      const hit = findPhrase(textHay, phrase, 'word');
-      if (hit !== null) return `TEXT_EXCLUDED: "${hit}"`;
+    if (c.text_exclude.length > 0) {
+      for (const phrase of c.text_exclude) {
+        const hit = findPhrase(textHay, phrase, 'word');
+        if (hit !== null) return { reason: `TEXT_EXCLUDED: "${hit}"`, profile: null, passed: [] };
+      }
+      passed.push('no excluded words');
     }
 
     // 7. Per profile: TITLE_EXCLUDED then TITLE_NOT_INCLUDED.
@@ -125,16 +142,26 @@ export function compiledFilter(c: Compiled, activeProfiles: string[]): (job: Job
 
       if (profile.title_include.length > 0) {
         const mode = (phrase: string): 'substring' | 'word' => phrase.length >= 4 ? 'substring' : 'word';
-        const included = profile.title_include.some(phrase => findPhrase(job.title, phrase, mode(phrase)) !== null);
-        if (!included) {
+        let matchedPhrase: string | null = null;
+        for (const phrase of profile.title_include) {
+          if (findPhrase(job.title, phrase, mode(phrase)) !== null) { matchedPhrase = phrase; break; }
+        }
+        if (!matchedPhrase) {
           if (firstReason === null) firstReason = `TITLE_NOT_INCLUDED: "${job.title}"`;
           continue;
         }
+        return { reason: null, profile: profile.name, passed: [...passed, `title "${matchedPhrase}" (role)`] };
       }
 
-      return null; // this profile accepts the job
+      return { reason: null, profile: profile.name, passed };
     }
 
-    return firstReason;
+    return { reason: firstReason, profile: null, passed: [] };
   };
+}
+
+/** `null` when some active profile accepts the job; else `RULE_ID: "evidence"` (first profile's reason). */
+export function compiledFilter(c: Compiled, activeProfiles: string[]): (job: Job) => string | null {
+  const tf = traceFilter(c, activeProfiles);
+  return (job: Job): string | null => tf(job).reason;
 }

@@ -150,7 +150,7 @@ export const LAYOUT: Record<SampleBoard, BoardLayout> = {
           {
             name: 'Settings',
             desc: yaml(
-              'timezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n',
+              'timezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\nmin_score: 0\n',
               'Settings for the sample user. Only the YAML block is read.',
             ) + '\n\nNotes: providers are tried in order.',
           },

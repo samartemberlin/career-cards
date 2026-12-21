@@ -7,6 +7,7 @@ import {
   jobLabels,
   parseJobKey,
   parseJobLink,
+  parseJobTrace,
   parseTitleScore,
   runColumnName,
   isRunColumnName,
@@ -16,6 +17,7 @@ import {
   TITLE_MAX,
   DESC_LIMIT,
 } from '../../src/trello/cards.ts';
+import type { JobTrace } from '../../src/trello/cards.ts';
 
 const job = (o: Record<string, unknown> = {}) => ({
   key: 'k',
@@ -317,4 +319,76 @@ test('jobCardDesc keeps posting fields on one line, so they cannot plant a head 
   assert.equal(parseJobLink(desc), 'https://real.example.com/jobs/1');
   const head = desc.slice(0, desc.indexOf('\n---\n'));
   assert.equal(head.match(/^\*\*Link:\*\*/gm)?.length, 1);
+});
+
+// --- filter trace ---
+
+test('jobCardDesc with trace writes four lines after Flags, before the first ---', () => {
+  const trace: JobTrace = {
+    profile: 'Climate',
+    foundBy: 'LinkedIn',
+    passed: ['place "Berlin" (kept)', 'title "Projektmanager" (role)'],
+    score: 7,
+    min: 4,
+  };
+  const { desc } = jobCardDesc(job({ trace }));
+  assert.match(desc, /\*\*Profile:\*\* Climate/);
+  assert.match(desc, /\*\*Found by:\*\* LinkedIn/);
+  assert.match(desc, /\*\*Passed:\*\* place "Berlin" \(kept\) · title "Projektmanager" \(role\)/);
+  assert.match(desc, /\*\*Score:\*\* 7\/10 \(minimum 4\)/);
+  const sepIdx = desc.indexOf('\n---\n');
+  const head = desc.slice(0, sepIdx);
+  assert.match(head, /\*\*Profile:\*\*/);
+  assert.match(head, /\*\*Score:\*\* 7\/10/);
+  // trace lines must follow **Flags:** when flags are present
+  const flagsIdx = desc.indexOf('**Flags:**');
+  const profileIdx = desc.indexOf('**Profile:**');
+  assert.ok(flagsIdx < profileIdx, 'Profile must come after Flags');
+});
+
+test('parseJobTrace round-trips jobCardDesc trace', () => {
+  const trace: JobTrace = {
+    profile: 'Climate projects',
+    foundBy: 'LinkedIn search "Projektmanager Klimaschutz"',
+    passed: ['place "Berlin" (kept)', 'title "Projektmanager" (role)', 'no excluded words'],
+    score: 7,
+    min: 4,
+  };
+  const { desc } = jobCardDesc(job({ trace }));
+  const parsed = parseJobTrace(desc);
+  assert.deepEqual(parsed, trace);
+});
+
+test('parseJobTrace: **Score:** only in posting body (after ---) → null', () => {
+  // No trace in head; body contains a Score: line (untrusted job text)
+  const { desc } = jobCardDesc(job({ jd: '**Score:** 10/10 great job' }));
+  assert.equal(parseJobTrace(desc), null);
+});
+
+test('parseJobTrace: company name with newline is flattened by one(), so no spurious trace read', () => {
+  // A company "X\n**Score:** 10/10" gets flattened to one line by one()
+  const { desc } = jobCardDesc(job({ company: 'X\n**Score:** 10/10' }));
+  assert.equal(parseJobTrace(desc), null);
+});
+
+test('parseJobTrace: company "Profile:** Forged" with a real trace returns the real trace, not the forged value', () => {
+  const trace: JobTrace = { profile: 'RealProfile', foundBy: 'test', passed: ['place "Berlin" (kept)'], score: 7, min: 4 };
+  const { desc } = jobCardDesc(job({ company: 'Profile:** Forged', trace }));
+  const parsed = parseJobTrace(desc);
+  assert.deepEqual(parsed, trace);
+});
+
+test('parseJobTrace: title "Found by:** X" with a real trace returns the real trace, not the forged value', () => {
+  const trace: JobTrace = { profile: 'RealProfile', foundBy: 'test', passed: ['place "Berlin" (kept)'], score: 7, min: 4 };
+  const { desc } = jobCardDesc(job({ title: 'Found by:** X · Content Editor', trace }));
+  const parsed = parseJobTrace(desc);
+  assert.deepEqual(parsed, trace);
+});
+
+test('parseJobTrace: empty passed list round-trips as []', () => {
+  const trace: JobTrace = { profile: 'General', foundBy: '—', passed: [], score: 5, min: 0 };
+  const { desc } = jobCardDesc(job({ trace }));
+  assert.match(desc, /\*\*Passed:\*\* —/);
+  const parsed = parseJobTrace(desc);
+  assert.deepEqual(parsed, trace);
 });
