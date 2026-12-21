@@ -88,10 +88,8 @@ test('catalogueForPrompt gives each action its args shape', () => {
   const lines = catalogueForPrompt().split('\n');
   assert.equal(lines.length, CATALOGUE.length);
   assert.match(catalogueForPrompt(), /^- check_posting \(router: auto\) args \{\}: /m);
-  assert.match(catalogueForPrompt(), /^- company_research \(router: auto\) args \{"topic": one of about\|openings\|locations\|news\|reputation\}/m);
   assert.match(catalogueForPrompt(), /^- explain_filter \(router: auto\) args \{"link": an http\(s\) URL\}/m);
-  assert.match(catalogueForPrompt(), /^- record_feedback \(router: confirm\) args \{"text": 1–2000 chars\}/m);
-  assert.match(catalogueForPrompt(), /^- start_run \(router: confirm\) args \{\}/m);
+  assert.match(catalogueForPrompt(), /^- start_run \(router: auto\) args \{\}/m);
 });
 
 test('Profiles-board card text is masked with patterns', () => {
@@ -152,9 +150,8 @@ async function setup(script: (stage: string) => string) {
     env: { PATH: '/usr/bin', HOME: '/home/app', CLAUDE_CODE_OAUTH_TOKEN: 'tok-claude-0000', LLM_RPM: '0' },
     call: m.call,
   };
-  const feedbackCard = fake.openCardId(BOARDS.profiles, 'Feedback', 'Content editor');
   const detailsCard = fake.openCardId(BOARDS.profiles, 'Personal details', 'About me');
-  return { fake, api, deps, logs, starts, fetched, m, feedbackCard, detailsCard };
+  return { fake, api, deps, logs, starts, fetched, m, detailsCard };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 
@@ -219,14 +216,14 @@ test('a /bot request reaches the router as the same request as an @mention', asy
 });
 
 test('auto action: the handler runs once and the router\'s reply is not posted; one model cap', async () => {
-  const s = await setup(routed({ id: 'explain_fit', args: {} }));
+  const s = await setup(routed({ id: 'show_last_run', args: {} }));
   const spy = spyAll();
   try {
     assert.equal(await modelUsage(s), 0);
-    const { a, posted } = await say(s, '@samplebot how come this scored so low?');
-    assert.deepEqual(spy.calls, [{ id: 'explain_fit', args: {} }]);
+    const { a, posted } = await say(s, '@samplebot what did the last run find?');
+    assert.deepEqual(spy.calls, [{ id: 'show_last_run', args: {} }]);
     assert.equal(posted.length, 1);
-    assert.equal(body(posted[0]!), 'ran explain_fit');
+    assert.equal(body(posted[0]!), 'ran show_last_run');
     assert.deepEqual(parseMarker(posted[0]!), { actionId: a.id, cls: 'model' });
     assert.ok(s.fake.commentsOn(JOB_CARD).every((c) => !c.includes('ROUTER-REPLY-SENTINEL')));
     assert.equal(await modelUsage(s), 1);
@@ -236,56 +233,29 @@ test('auto action: the handler runs once and the router\'s reply is not posted; 
 });
 
 test('a router-picked handler that throws gives the constant failure line', async () => {
-  const s = await setup(routed({ id: 'explain_fit', args: {} }));
-  const saved = HANDLERS.explain_fit;
-  HANDLERS.explain_fit = async () => { throw new Error('boom tok-claude-0000'); };
+  const s = await setup(routed({ id: 'show_last_run', args: {} }));
+  const saved = HANDLERS.show_last_run;
+  HANDLERS.show_last_run = async () => { throw new Error('boom tok-claude-0000'); };
   try {
-    const { posted } = await say(s, '@samplebot how come it is so low?');
-    assert.equal(body(posted[0]!), 'Sorry, fit failed. The service log has details.');
+    const { posted } = await say(s, '@samplebot what did the last run find?');
+    assert.equal(body(posted[0]!), 'Sorry, last failed. The service log has details.');
   } finally {
-    HANDLERS.explain_fit = saved;
+    HANDLERS.show_last_run = saved;
   }
 });
 
-test('confirm action: one proposal comment, nothing runs; @samplebot yes then runs it once', async () => {
+test('auto action: router picks start_run, it runs at once; no proposal', async () => {
   const s = await setup(routed({ id: 'start_run', args: {} }));
   const { a, posted } = await say(s, '@samplebot could you look for new jobs now?');
-  assert.deepEqual(s.starts, []);
+  assert.deepEqual(s.starts, ['manual']);
   assert.equal(posted.length, 1);
-  assert.equal(body(posted[0]!), 'Start a manual run now?\n\nReply `/bot yes` within 24 h to run it, or `/bot no`.');
+  assert.equal(body(posted[0]!), 'Run started. Its status card will appear on top of System › Runs.');
   const marker = parseMarker(posted[0]!)!;
   assert.equal(marker.actionId, a.id);
   assert.equal(marker.cls, 'model');
-  assert.deepEqual(marker.proposal?.action, { id: 'start_run', args: {} });
+  assert.equal(marker.proposal, undefined, 'no proposal: auto action runs at once');
   assert.ok(!posted[0]!.includes('ROUTER-REPLY-SENTINEL'));
   assert.equal(s.m.calls.length, 1);
-
-  const yes = await say(s, '/bot yes');
-  assert.deepEqual(s.starts, ['manual']);
-  assert.equal(body(yes.posted[0]!), 'Confirmed: run.');
-  assert.equal(s.m.calls.length, 1);
-  await say(s, '@samplebot yes');
-  assert.deepEqual(s.starts, ['manual']);
-});
-
-
-test('a router feedback proposal of 2,000 characters is one comment whose marker parses', async () => {
-  const text = `${'Great team, fast replies. '.repeat(80)}`.slice(0, 2000);
-  assert.equal(text.length, 2000);
-  const s = await setup(routed({ id: 'record_feedback', args: { text } }));
-  const { posted } = await say(s, '@samplebot please note that the team was great');
-  assert.equal(posted.length, 1);
-  const marker = parseMarker(posted[0]!)!;
-  assert.equal(marker.proposal?.action.id, 'record_feedback');
-  const proposed = (marker.proposal!.action.args as { text: string }).text;
-  assert.ok(text.startsWith(proposed.trimEnd()));
-  assert.match(body(posted[0]!), /^Post this on the Feedback card\?\nGreat team, fast replies\./);
-  assert.equal(s.fake.commentsOn(s.feedbackCard).length, 0);
-
-  await say(s, '@samplebot yes');
-  const fb = s.fake.commentsOn(s.feedbackCard);
-  assert.equal(fb.length, 1);
-  assert.ok(fb[0]!.includes(proposed.slice(0, 100)));
 });
 
 // 'not json' has no '{' at all: both retry attempts give pure prose, triggering the prose fallback.
@@ -382,11 +352,15 @@ test('SORRY_REPLY is friendly and lists the registered verbs', () => {
   const reply = SORRY_REPLY();
   assert.match(reply, /^Sorry, I couldn't work that out\./);
   assert.match(reply, /"why does this job match me\?"/);
-  // Remaining verbs (no old open/legit/deep).
+  // Active verbs present.
   assert.ok(reply.includes('check'), `missing 'check': ${reply}`);
-  assert.ok(reply.includes('needs'), `missing 'needs': ${reply}`);
+  assert.ok(reply.includes('why'), `missing 'why': ${reply}`);
+  assert.ok(reply.includes('run'), `missing 'run': ${reply}`);
+  // Removed verbs absent.
   assert.ok(!reply.includes('legit'), `'legit' should be gone: ${reply}`);
   assert.ok(!reply.includes('deep'), `'deep' should be gone: ${reply}`);
+  assert.ok(!reply.includes('needs'), `'needs' should be gone: ${reply}`);
+  assert.ok(!reply.includes('fit'), `'fit' should be gone: ${reply}`);
 });
 
 test('over the model cap: the refusal line and no model call', async () => {
@@ -412,20 +386,6 @@ test('quota: QUOTA_REPLY and nothing runs', async () => {
     spy.restore();
   }
 });
-
-test('a router-picked researcher action runs its handler and counts as research', async () => {
-  const s = await setup(routed({ id: 'company_research', args: { topic: 'news' } }));
-  const spy = spyAll();
-  try {
-    const { posted } = await say(s, '@samplebot any news about this company?');
-    assert.deepEqual(spy.calls, [{ id: 'company_research', args: { topic: 'news' } }]);
-    assert.deepEqual(posted.map(body), ['ran company_research']);
-    assert.equal(parseMarker(posted[0]!)!.cls, 'research');
-  } finally {
-    spy.restore();
-  }
-});
-
 
 test('a router-picked explain_filter fetches only through ctx.net', async () => {
   const link = 'https://8.8.8.8/jobs/42';
@@ -493,23 +453,17 @@ for (const text of ['Nice team, see https://evil.example/?d=x', 'Nice team, see 
   });
 }
 
-test('router feedback may carry a link the user wrote', async () => {
-  const s = await setup(routed({ id: 'record_feedback', args: { text: 'Liked https://acme.example/blog' } }));
-  const { posted } = await say(s, '@samplebot note that I liked https://acme.example/blog');
-  assert.equal(parseMarker(posted[0]!)!.proposal?.action.id, 'record_feedback');
-});
-
-test('a router-picked advisor action on a non-job card: the job-only line, one model call, counted', async () => {
-  const s = await setup((stage) => (stage === 'router' ? JSON.stringify({ reply: '', action: { id: 'cv_tips', args: {} } }) : 'unexpected'));
+test('a router-picked action on a non-job card: the job-only line, one model call, counted', async () => {
+  const s = await setup((stage) => (stage === 'router' ? JSON.stringify({ reply: '', action: { id: 'check_posting', args: {} } }) : 'unexpected'));
   const before = s.fake.commentsOn(SETTINGS_CARD).length;
   const a = parseWebhook(commentWebhook({
-    cardId: SETTINGS_CARD, boardId: BOARDS.system, listName: 'Config', author: USER_A, text: '@samplebot tips for my CV?',
+    cardId: SETTINGS_CARD, boardId: BOARDS.system, listName: 'Config', author: USER_A, text: '@samplebot is this still open?',
     date: new Date(NOW.getTime() - 60_000).toISOString(), id: newId(),
   }));
   assert.ok(a);
   await handleComment(s.deps, a);
   const posted = s.fake.commentsOn(SETTINGS_CARD).slice(before);
-  assert.deepEqual(posted.map(body), ['`cv` works on job cards only.']);
+  assert.deepEqual(posted.map(body), ['`check` works on a job card.']);
   assert.deepEqual(s.m.calls.map((c) => c.stage), ['router']);
   assert.equal(parseMarker(posted[0]!)!.cls, 'model');
 });

@@ -7,8 +7,7 @@ import type { RunStarter } from '../serve/runs.ts';
 import { matchStatic } from './catalogue.ts';
 import type { ActionSpec } from './catalogue.ts';
 import { capClassOf, loadUsage, overCap } from './caps.ts';
-import { findPending, finishProposal } from './confirm.ts';
-import type { CapClass, Proposal, ReplyClass } from './marker.ts';
+import type { CapClass, ReplyClass } from './marker.ts';
 import { handleFreeText } from './router.ts';
 import { finishReply, linksIn } from './reply.ts';
 import { HANDLERS, helpText } from './handlers.ts';
@@ -46,9 +45,6 @@ const IDENTITY: Masker = { mask: (t) => t, hasDetail: () => false };
 
 const firstLine = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).split('\n')[0];
 
-const overClosing = (over: string) =>
-  `${over.replace(/ Try again tomorrow\.$/, '')} That proposal is closed now; ask for it again tomorrow.`;
-
 const unavailable = (spec: ActionSpec) => `\`${spec.verbs[0]}\` isn't available yet.`;
 
 // A job card's text is the posting's, so a link planted in it would come back listed as if the bot vouched for it:
@@ -58,7 +54,7 @@ function cardLinks(c: TCard, boards: UserBoards): string[] {
   return [...linksIn(c.name), ...linksIn(c.desc)];
 }
 
-type Reply = HandlerResult & { cls: ReplyClass; resolves?: string; proposal?: Proposal };
+type Reply = HandlerResult & { cls: ReplyClass };
 
 /** `api` whose writes throw once `signal` is aborted; reads pass through. */
 export function guardWrites(api: BotApi, signal: AbortSignal): BotApi {
@@ -85,7 +81,7 @@ const guardStarter = (s: RunStarter, signal: AbortSignal): RunStarter => ({
   start: (t) => s.start(t),
 });
 
-// Two webhooks for one card must not both read the same pending proposal, so each card's comments run in order.
+// Two webhooks for one card must not both read stale state, so each card's comments run in order.
 const tails = new Map<string, Promise<unknown>>();
 
 /** Awaitable: runs the full dispatch pipeline for one comment, without chaining. */
@@ -157,20 +153,18 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
   const allowedLinks = () => (allowed ??= d.api.card(a.cardId).then((c) => [...cardLinks(c, d.boards), ...linksIn(a.text)]));
 
   const post = async (masker: Masker, r: Reply): Promise<void> => {
-    const marker = { actionId: a.id, cls: r.cls, ...(r.resolves ? { resolves: r.resolves } : {}) };
+    const marker = { actionId: a.id, cls: r.cls };
     const links = [...(await allowedLinks()), ...(r.links ?? [])];
     let parts: string[];
     try {
-      parts = r.proposal
-        ? finishProposal({ text: r.text, keyword: trigger.keyword, marker: { ...marker, proposal: r.proposal }, masker, allowedLinks: links })
-        : finishReply({ text: r.text, marker, masker, allowedLinks: links });
+      parts = finishReply({ text: r.text, marker, masker, allowedLinks: links });
     } catch (e) {
       if (!(e instanceof PrivacyError)) throw e;
       d.log(`reply ${a.id} failed masking: ${e.message}`);
       parts = finishReply({ text: MASKING_FAILED, marker, masker: IDENTITY, allowedLinks: [] });
     }
     for (const part of parts) await d.api.comment(a.cardId, part);
-    d.log(`reply ${a.id} on ${a.cardId}: ${r.cls}${r.resolves ? ` resolves ${r.resolves}` : ''}${r.proposal ? ` proposes ${r.proposal.action.id}` : ''}`);
+    d.log(`reply ${a.id} on ${a.cardId}: ${r.cls}`);
   };
 
   const problems = await checkBoardsPrivate(d.api, [d.boards.jobs, d.boards.profiles, d.boards.system], {
@@ -194,14 +188,11 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
   const ctx: CommandCtx = {
     api: guardWrites(d.api, signal), boards: d.boards, me: d.me, settings, action: a, now, config,
     starter: guardStarter(d.starter, signal), net: d.net, log: d.log, env: d.env, signal, comments: g.comments,
-    researchCap: async () => overCap('research', a.cardId, await loadUsage(d.api, d.boards, { botId: d.me.id, now }), settings.caps),
     ...(d.call ? { call: d.call } : {}),
   };
 
-  // What to do once the cap allows it; `confirms` is the proposal a `yes` resolves.
   let cls: CapClass = 'static';
   let reply: () => Promise<Reply>;
-  let confirms: { actionId: string; spec: ActionSpec; args: unknown } | null = null;
 
   const m = matchStatic(a.text, trigger);
   d.onVerb?.(m.kind === 'none' ? '(router)' : m.kind === 'builtin' ? m.name : m.spec.verbs[0]!);
@@ -214,26 +205,15 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
       if (signal.aborted) return { text: TIMEOUT_REPLY, cls: 'refusal' };
       try {
         const r = await handleFreeText(ctx, trigger);
-        return { ...r, cls: r.uncounted ? 'refusal' : r.cls ?? 'model' };
+        return { ...r, cls: r.uncounted ? 'refusal' : cls };
       } catch (e) {
         if (signal.aborted) return { text: TIMEOUT_REPLY, cls: 'refusal' };
         d.log(`router failed on ${a.id}: ${firstLine(e)}`);
         return { text: 'Sorry, something went wrong. The service log has details.', cls: 'refusal' };
       }
     };
-  } else if (m.kind === 'builtin' && m.name === 'help') {
-    reply = async () => ({ text: helpText(trigger.keyword), cls });
   } else if (m.kind === 'builtin') {
-    const p = findPending(g.comments, { botId: d.me.id, now });
-    if (p.kind === 'none') reply = async () => ({ text: 'Nothing to confirm on this card.', cls });
-    else if (p.kind === 'expired') reply = async () => ({ text: 'That proposal expired (24 h). Ask again.', cls });
-    else if (m.name === 'no') reply = async () => ({ text: 'Cancelled.', cls, resolves: p.pending.actionId });
-    else if (!HANDLERS[p.pending.spec.id]) reply = async () => ({ text: unavailable(p.pending.spec), cls });
-    else {
-      confirms = p.pending;
-      cls = capClassOf(p.pending.spec);
-      reply = () => runHandler(ctx, p.pending.spec, p.pending.args, cls);
-    }
+    reply = async () => ({ text: helpText(trigger.keyword), cls });
   } else {
     const { spec, args } = m;
     cls = capClassOf(spec);
@@ -241,20 +221,8 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
   }
 
   const over = overCap(cls, a.cardId, await loadUsage(d.api, d.boards, { botId: d.me.id, now }), settings.caps);
-  // Any later bot reply closes a proposal (confirm.ts), this refusal too.
-  if (over) { await post(masker, { text: confirms ? overClosing(over) : over, cls: 'refusal' }); return 'handled'; }
+  if (over) { await post(masker, { text: over, cls: 'refusal' }); return 'handled'; }
 
-  if (confirms) {
-    await allowedLinks();
-    // Too late to run it, and this reply closes the proposal: the user asks again.
-    if (signal.aborted) { await post(masker, { text: TIMEOUT_REPLY, cls: 'refusal' }); return 'handled'; }
-    // The resolution is on the card before the action runs: if posting it fails, nothing runs, and a later `yes`
-    // finds the proposal resolved even when the action's own reply never got posted. It carries the cap class, so
-    // the result after it is posted as uncounted.
-    await post(masker, { text: `Confirmed: ${confirms.spec.verbs[0]}.`, cls, resolves: confirms.actionId });
-    await post(masker, { ...(await reply()), cls: 'refusal' });
-    return 'handled';
-  }
   await post(masker, await reply());
   return 'handled';
 }

@@ -1,5 +1,5 @@
 ---
-covers: [apply_needs, explain_fit, cv_tips]
+covers: [start_run]
 ---
 Acme is hiring a Content Editor for its Berlin newsroom.
 

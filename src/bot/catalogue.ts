@@ -21,8 +21,6 @@ export type ActionSpec = {
   about: string;
 };
 
-export const COMPANY_TOPICS = ['about', 'openings', 'locations', 'news', 'reputation'] as const;
-export const FEEDBACK_MAX = 2000;
 export const REPLY_MAX = 4000;
 
 const NoArgs = z.object({}).strict();
@@ -31,17 +29,7 @@ const simple = (id: string, verbs: string[], stage: Stage, about: string): Actio
   ({ id, verbs, stage, router: 'auto', args: NoArgs, textArgs: () => ({}), usage: verbs[0]!, about });
 
 export const CATALOGUE: ActionSpec[] = [
-  simple('check_posting', ['check'], 'reader', 'is the posting still open, and does it look real?'),
-  simple('apply_needs', ['needs'], 'reader', 'what applying takes: documents, language, deadline, how to apply.'),
-  simple('explain_fit', ['fit'], 'advisor', 'why the job scored what it did: strong points, gaps, deal-breakers.'),
-  simple('cv_tips', ['cv'], 'advisor', 'how to target your CV for this job.'),
-  {
-    id: 'company_research', verbs: ['company'], stage: 'researcher', router: 'auto',
-    args: z.object({ topic: z.enum(COMPANY_TOPICS).default('about') }).strict(),
-    textArgs: (rest) => (rest ? { topic: rest.toLowerCase() } : {}),
-    usage: `company [${COMPANY_TOPICS.join(' | ')}], default about`,
-    about: 'the company: what they do, other openings, locations, news or reputation.',
-  },
+  simple('check_posting', ['check'], 'code', 'checks whether the posting is still open; moves it to Closed if not.'),
   {
     id: 'explain_filter', verbs: ['why'], stage: 'reader', router: 'auto',
     args: z.object({
@@ -50,18 +38,11 @@ export const CATALOGUE: ActionSpec[] = [
     }).strict(),
     textArgs: (rest) => ({ link: rest }),
     usage: 'why <link>',
-    about: 'why a job you found elsewhere has no card. Or just ask "why does this job match me?" on a card.',
-  },
-  {
-    id: 'record_feedback', verbs: ['feedback'], stage: 'code', router: 'confirm',
-    args: z.object({ text: z.string().min(1).max(FEEDBACK_MAX) }).strict(),
-    textArgs: (rest) => ({ text: rest }),
-    usage: `feedback <your words, 1 to ${FEEDBACK_MAX} characters>`,
-    about: 'your words posted verbatim on the active profile\'s Feedback card.',
+    about: 'why a job you found elsewhere has no card. Or just ask "why didn\'t I get this?" on a card.',
   },
   simple('refresh_board', ['refresh'], 'code', 'moves cards whose posting closed to Closed.'),
   simple('show_last_run', ['last'], 'code', 'a summary of the latest run, with a link.'),
-  { ...simple('start_run', ['run'], 'code', 'starts a manual run.'), router: 'confirm' },
+  simple('start_run', ['run'], 'code', 'starts a manual run.'),
   {
     id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'auto',
     args: NoArgs, textArgs: () => ({}), usage: 'refilter',
@@ -69,7 +50,7 @@ export const CATALOGUE: ActionSpec[] = [
   },
 ];
 
-const BUILTINS = new Map<string, 'help' | 'yes' | 'no'>([['help', 'help'], ['yes', 'yes'], ['no', 'no']]);
+const BUILTINS = new Map<string, 'help'>([['help', 'help']]);
 
 /** Every word that can follow the trigger as a command; relay/src/gate.ts keeps a copy for run names. */
 export const STATIC_VERBS: string[] = [...BUILTINS.keys(), ...CATALOGUE.flatMap((s) => s.verbs)];
@@ -84,7 +65,7 @@ export const RouterOutputSchema = z.object({
 export type RouterOutput = z.infer<typeof RouterOutputSchema>;
 
 export type StaticMatch =
-  | { kind: 'builtin'; name: 'help' | 'yes' | 'no' }
+  | { kind: 'builtin'; name: 'help' }
   | { kind: 'action'; spec: ActionSpec; args: unknown }
   | { kind: 'none' }
   | { kind: 'bad_args'; spec: ActionSpec; message: string };
@@ -97,17 +78,15 @@ export function matchStatic(comment: string, t: Trigger): StaticMatch {
   const word = m[1]!.toLowerCase();
   const rest = m[2]!.trim();
 
-  // A builtin only counts on its own: "yes, but what about…" is a question for the router, not a confirmation.
+  // A builtin only counts on its own: "help me with this" is a question for the router, not the help command.
   const builtin = BUILTINS.get(word);
   if (builtin) return rest ? { kind: 'none' } : { kind: 'builtin', name: builtin };
 
   const spec = CATALOGUE.find((s) => s.verbs.includes(word));
   if (!spec) return { kind: 'none' };
-  // "@bot fit why so low?" is a question, not a command with bad arguments: free text is the router's job.
+  // "@bot why so low?" is a question, not a command with bad arguments: free text is the router's job.
   if (rest && spec.args === NoArgs) return { kind: 'none' };
   const parsed = spec.args.safeParse(spec.textArgs(rest));
   if (parsed.success) return { kind: 'action', spec, args: parsed.data };
-  // `feedback`'s empty or over-limit text is a real usage error. All other verbs fall back to the router.
-  if (spec.id !== 'record_feedback') return { kind: 'none' };
-  return { kind: 'bad_args', spec, message: `Use: ${spec.usage}` };
+  return { kind: 'none' };
 }

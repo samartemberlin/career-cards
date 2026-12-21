@@ -58,7 +58,6 @@ function setup(checkOpenFn?: (url: string) => Promise<{ verdict: 'open' | 'close
     call: { ...llm.call, retries: 0 },
     signal: new AbortController().signal,
     comments: [],
-    researchCap: async () => null,
   }) as unknown as CommandCtx;
 
   return { fake, raw, llm, makeCtx };
@@ -81,7 +80,7 @@ async function makeJobCard(raw: ReturnType<typeof setup>['raw']) {
 
 // --- check_posting handler ---
 
-test('check: non-job card → job-card hint, uncounted, no model call', async () => {
+test('check: non-job card → job-card hint, no model call', async () => {
   const { raw, llm, makeCtx } = setup();
   const list = await raw.createList(JOBS_BOARD, 'Nov 12', 'bottom');
   const card = await raw.createCard({ idList: list.id, name: 'Some notes', desc: 'No key here', pos: 'bottom' });
@@ -89,7 +88,6 @@ test('check: non-job card → job-card hint, uncounted, no model call', async ()
   const handler = HANDLERS.check_posting!;
   const result = await handler(ctx, {});
   assert.ok(result.text.includes('`check` works on a job card'), `unexpected: ${result.text}`);
-  assert.equal(result.uncounted, true);
   assert.equal(llm.calls.length, 0);
 });
 
@@ -101,7 +99,6 @@ test('check: closed posting in a run column → comment posted, card moved to Cl
   const result = await handler(ctx, {});
   assert.ok(result.text.includes('Looks closed: posting removed.'), `unexpected text: ${result.text}`);
   assert.ok(result.text.includes('Closed'), `expected mention of Closed: ${result.text}`);
-  assert.equal(result.uncounted, true);
   assert.equal(llm.calls.length, 0);
 
   // A "Posting closed on …" comment was posted on the card
@@ -144,7 +141,7 @@ test('check: closed posting, card moved to Applied during the check → no bot m
     net: { fetchJd: async () => null, checkOpen: checkFn },
     log: () => {}, env: { ...ENV, GEMINI_API_KEY: 'gem-0000', LLM_RPM: '0' },
     call: { ...llm.call, retries: 0 }, signal: new AbortController().signal,
-    comments: [], researchCap: async () => null,
+    comments: [],
   } as unknown as CommandCtx;
 
   const result = await HANDLERS.check_posting!(ctx, {});
@@ -186,7 +183,6 @@ test('check: closed posting in Applied → "Looks closed: reason.", no move, no 
   const handler = HANDLERS.check_posting!;
   const result = await handler(ctx, {});
   assert.equal(result.text, 'Looks closed: posting removed.', `unexpected text: ${result.text}`);
-  assert.equal(result.uncounted, true);
   assert.equal(llm.calls.length, 0);
 
   // No comment posted on the card
@@ -199,16 +195,14 @@ test('check: closed posting in Applied → "Looks closed: reason.", no move, no 
   assert.equal(updatedCard?.idList, applied.id, 'card stays in Applied');
 });
 
-test('check: open posting → liveness line + legit analysis (model called)', async () => {
+test('check: open posting → liveness line, no model call', async () => {
   const { raw, llm, makeCtx } = setup(async () => ({ verdict: 'open' as const, reason: 'apply button found' }));
   const card = await makeJobCard(raw);
   const ctx = makeCtx(card.id);
   const handler = HANDLERS.check_posting!;
   const result = await handler(ctx, {});
-  assert.equal(result.text.split('\n')[0], 'Still open: apply button found.', `unexpected first line: ${result.text}`);
-  assert.ok(result.text.includes('high_confidence') || result.text.includes('Looks real') || result.text.includes('Posting looks real'), `unexpected legit: ${result.text}`);
-  assert.equal(result.uncounted, undefined);
-  assert.ok(llm.calls.length >= 1, 'expected a model call');
+  assert.equal(result.text, 'Still open: apply button found.', `unexpected text: ${result.text}`);
+  assert.equal(llm.calls.length, 0);
 });
 
 test('check: unknown liveness → "Couldn\'t verify" prefix + self-check link + legit analysis', async () => {
@@ -235,23 +229,20 @@ test('matchStatic: "/bot check" → check_posting action', () => {
 
 // --- help ---
 
-test('helpText opens with example questions and no removed verbs', () => {
+test('helpText has three sections with the new example-based format', () => {
   const text = helpText('/bot');
-  assert.ok(text.includes('Ask me anything about this job in plain words'), `missing opener: ${text}`);
-  assert.ok(text.includes('"why does this job match me?"'), `missing example: ${text}`);
-  assert.ok(text.includes('"what should I change in my CV for this?"'), `missing example: ${text}`);
-  assert.ok(text.includes('"is this posting still open?"'), `missing example: ${text}`);
-  assert.ok(text.includes('"what does the company do?"'), `missing example: ${text}`);
-  assert.ok(text.includes('Shortcuts:'), `missing shortcuts header: ${text}`);
-  // Removed verbs must not appear as shortcut commands; check Shortcuts: section lines only.
-  const shortcutsSection = text.slice(text.indexOf('Shortcuts:\n') + 'Shortcuts:\n'.length);
-  for (const v of ['open', 'legit', 'deep', 'prüfen', 'offen', 'echt', 'lebenslauf', 'firma', 'warum', 'hilfe']) {
-    const lines = shortcutsSection.split('\n');
-    const hasVerb = lines.some((l) => l.startsWith('/bot ') && (l === `/bot ${v}` || l.startsWith(`/bot ${v} `)));
-    assert.ok(!hasVerb, `removed verb '${v}' in shortcuts: ${text}`);
-  }
-  // 'check' (the new merged command) must appear.
-  assert.ok(text.includes('/bot check'), `'check' missing from help: ${text}`);
+  assert.ok(text.includes('Keep the board current'), `missing section 1: ${text}`);
+  assert.ok(text.includes('Understand and fix the search'), `missing section 2: ${text}`);
+  assert.ok(text.includes('Anything else'), `missing section 3: ${text}`);
+  assert.ok(text.includes('/bot search again'), `'search again' (run) missing from help: ${text}`);
+  assert.ok(text.includes('/bot refresh'), `'refresh' missing from help: ${text}`);
+  assert.ok(text.includes('/bot refilter'), `'refilter' missing from help: ${text}`);
+  assert.ok(!text.includes('/bot yes'), `'yes' must not appear in help: ${text}`);
+  assert.ok(!text.includes('/bot no'), `'no' must not appear in help: ${text}`);
+  assert.ok(!text.includes('/bot cv'), `removed verb 'cv' must not appear: ${text}`);
+  assert.ok(!text.includes('/bot needs'), `removed verb 'needs' must not appear: ${text}`);
+  assert.ok(!text.includes('/bot fit'), `removed verb 'fit' must not appear: ${text}`);
+  assert.ok(!text.includes('/bot feedback'), `removed verb 'feedback' must not appear: ${text}`);
 });
 
 // --- refresh_board handler ---
@@ -312,8 +303,8 @@ test('matchStatic: "/bot refresh" → refresh_board action', () => {
 
 // --- caps ---
 
-test('check_posting is stage reader (counted as model cap)', () => {
+test('check_posting is stage code (counted as static cap)', () => {
   const spec = CATALOGUE.find((s) => s.id === 'check_posting');
   assert.ok(spec, 'check_posting not in CATALOGUE');
-  assert.equal(capClassOf(spec), 'model');
+  assert.equal(capClassOf(spec), 'static');
 });

@@ -81,7 +81,7 @@ async function setup(o: {
     starter: o.starter ?? { isRunning: async () => false, start: async () => {} },
     net: { fetchJd: async () => null, checkOpen: async () => ({ verdict: 'open' as const, reason: 'live' }) },
     log: () => {}, env: fakeLlmEnv, call: { fetchImpl: llm.fetchImpl, retries: 0 },
-    signal: new AbortController().signal, comments: [], researchCap: async () => null,
+    signal: new AbortController().signal, comments: [],
   });
   const run = (o2: Parameters<typeof ctx>[0] = {}) => refilterColumn(ctx(o2), {});
   const inList = async (c: { id: string }) => (await raw.card(c.id)).idList;
