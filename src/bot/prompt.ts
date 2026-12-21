@@ -157,7 +157,7 @@ export function routerMessages(input: RouterInput): Message[] {
     const text = c.byBot
       ? c.text.split('\n').filter((l) => {
           const t = l.trim();
-          return !t.startsWith(MARKER_PREFIX) && !t.startsWith(CONT_PREFIX) && !t.includes('career-cards.invalid');
+          return !t.startsWith(MARKER_PREFIX) && !t.startsWith(CONT_PREFIX) && !t.toLowerCase().includes('career-cards.invalid');
         }).join('\n')
       : c.text;
     return `${c.date} ${c.author}${c.byBot ? BOT_LINE : ''}: ${oneLine(text)}`;

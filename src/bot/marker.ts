@@ -24,8 +24,9 @@ const CLASSES: readonly ReplyClass[] = ['static', 'model', 'research', 'refusal'
 const ID = /^[0-9a-f]{24}$/;
 // Old form for backward-compat parsing.
 const OLD_LINE = /^career-cards-reply: ([0-9a-f]{24}) (static|model|research|refusal)(?: proposal=([A-Za-z0-9_-]+))?(?: resolves=([0-9a-f]{24}))?$/;
-// New form: [<ZWNJ>](https://career-cards.invalid/r/<id>/<cls>[?<params>])
-const NEW_LINK = /^\[‌\]\(https:\/\/career-cards\.invalid\/r\/([0-9a-f]{24})\/(static|model|research|refusal)(?:\?([^)]*))?\)$/;
+// New form: [<ZWNJ>](https://career-cards.invalid/r/<id>/<cls>[?proposal=<b64url>][&resolves=<hex24>])
+// Proposal and resolves are captured as separate groups (like OLD_LINE); no URLSearchParams.
+const NEW_LINK = /^\[‌\]\(https:\/\/career-cards\.invalid\/r\/([0-9a-f]{24})\/(static|model|research|refusal)(?:\?proposal=([A-Za-z0-9_-]+))?(?:[?&]resolves=([0-9a-f]{24}))?\)$/;
 
 const ProposalSchema = z.object({
   action: z.object({ id: z.string().min(1), args: z.custom<unknown>((v) => v !== undefined) }).strict(),
@@ -65,28 +66,16 @@ export function parseMarker(text: string): ReplyMarker | null {
   const last = text.split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
   if (last === undefined) return null;
 
-  // New URL form.
+  // New URL form — groups match OLD_LINE structure; no URLSearchParams (would percent-decode).
   const nm = NEW_LINK.exec(last);
   if (nm) {
     const marker: ReplyMarker = { actionId: nm[1]!, cls: nm[2] as ReplyClass };
     if (nm[3] !== undefined) {
-      const params = new URLSearchParams(nm[3]);
-      // Reject unknown params to keep the encoding canonical.
-      for (const key of params.keys()) {
-        if (key !== 'proposal' && key !== 'resolves') return null;
-      }
-      const propStr = params.get('proposal');
-      const resolves = params.get('resolves');
-      if (propStr !== null) {
-        const proposal = decodeProposal(propStr);
-        if (!proposal) return null;
-        marker.proposal = proposal;
-      }
-      if (resolves !== null) {
-        if (!ID.test(resolves)) return null;
-        marker.resolves = resolves;
-      }
+      const proposal = decodeProposal(nm[3]);
+      if (!proposal) return null;
+      marker.proposal = proposal;
     }
+    if (nm[4] !== undefined) marker.resolves = nm[4];
     return marker;
   }
 

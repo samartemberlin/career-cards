@@ -19,8 +19,8 @@ export function moveBackMarker(): string {
 
 /** Extract the origin list id from the machine line of a marker comment, or null if not present. */
 export function parseMoveMarkerOrigin(text: string): string | null {
-  // New form: [<ZWNJ>](https://career-cards.invalid/refilter/<listId>)
-  const nm = /\n\[‌\]\(https:\/\/career-cards\.invalid\/refilter\/(\S+)\)$/.exec(text);
+  // New form: [<ZWNJ>](https://career-cards.invalid/refilter/<listId>) — list id validated as 24 hex chars.
+  const nm = /\n\[‌\]\(https:\/\/career-cards\.invalid\/refilter\/([0-9a-f]{24})\)$/.exec(text);
   if (nm) return nm[1] ?? null;
   // Old form — backward compat for existing comments.
   const m = /\ncareer-cards-refilter: from=(\S+)$/.exec(text);

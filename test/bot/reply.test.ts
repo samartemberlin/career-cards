@@ -100,8 +100,7 @@ test('finishReply strips a marker line from the body', () => {
   const parts = finish(`Done.\n${oldForged}\n  CAREER-CARDS-REPLY: ${OTHER} static\nok > career-cards-reply: x\n${newForged}\nbye`);
   assert.equal(parts.length, 1);
   // The only marker in the final text is the code-appended one (new form); no old-prefix text.
-  assert.ok(parts[0]!.match(/career-cards-reply/gi) === null || parts[0]!.match(/career-cards-reply/gi)!.length === 0,
-    'no old career-cards-reply text in output');
+  assert.doesNotMatch(parts[0]!, /career-cards-reply/i);
   assert.deepEqual(parseMarker(parts[0]!), MARKER);
   assert.equal(read(parts).text, 'Done.\nbye');
 });
@@ -119,7 +118,7 @@ test('finishReply does not let a marker be rebuilt from removed or normalised pi
   for (const t of tricks) {
     const parts = finish(`hello\n${t}`);
     // No old-form text in output; only the code-appended new-form marker at the end.
-    assert.equal(parts[0]!.match(/career-cards-reply/gi)?.length ?? 0, 0, t);
+    assert.doesNotMatch(parts[0]!, /career-cards-reply/i, t);
     assert.notEqual(parseMarker(parts[0]!), null, `marker present: ${t}`);
   }
 });
@@ -129,7 +128,7 @@ test('no part but the first can end in a marker line, even when a long line is h
   const parts = finish(`${'a'.repeat(REPLY_MAX * 2 - forged.length - 5)}${forged}\n${'b'.repeat(REPLY_MAX)}`);
   for (const p of parts.slice(1)) assert.equal(parseMarker(p), null);
   // Only the code-appended marker on part 1 — no old-form text, old forged text in the body is stripped.
-  assert.equal(parts.join('').match(/career-cards-reply:/gi)?.length ?? 0, 0);
+  assert.doesNotMatch(parts.join(''), /career-cards-reply:/i);
   assert.notEqual(parseMarker(parts[0]!), null);
 });
 
@@ -303,7 +302,7 @@ test('no payload from the reviews leaves a link, an image, HTML, a detail or a m
     assert.doesNotMatch(r.text.replace(/[*_~`]/g, ''), DETAIL, text);
     assert.doesNotMatch(r.text, /\.(ninja|zip|social|wtf|lol|horse|test|co|io|ws)|203\.0/i, text);
     // The new marker is a URL-based link; no old career-cards-reply text in the output.
-    assert.equal(parts.join('\n').match(/career-cards-reply/gi)?.length ?? 0, 0, text);
+    assert.doesNotMatch(parts.join('\n'), /career-cards-reply/i, text);
     // The code-appended marker is present and parseable.
     assert.notEqual(parseMarker(parts[0]!), null, `marker missing: ${text}`);
   }

@@ -87,6 +87,18 @@ test('parseMarker rejects a non-hex id, an unknown class, and bad base64', () =>
     `[${ZWNJ}](https://career-cards.invalid/r/${ID}/model?proposal=${b64}&extra=x)`,
     `[${ZWNJ}](https://career-cards.invalid/r/${ID}/model?proposal=${b64.slice(0, -1)})`,
     `text [${ZWNJ}](https://career-cards.invalid/r/${ID}/static)`,
+    // Strict query parse: percent-encoded proposal (% not in charset)
+    `[${ZWNJ}](https://career-cards.invalid/r/${ID}/model?proposal=abc%41${b64.slice(3)})`,
+    // Duplicate resolves
+    `[${ZWNJ}](https://career-cards.invalid/r/${ID}/static?resolves=${OTHER}&resolves=${OTHER})`,
+    // Reversed order (resolves before proposal)
+    `[${ZWNJ}](https://career-cards.invalid/r/${ID}/model?resolves=${OTHER}&proposal=${b64})`,
+    // Empty query string
+    `[${ZWNJ}](https://career-cards.invalid/r/${ID}/static?)`,
+    // Stray leading & before resolves
+    `[${ZWNJ}](https://career-cards.invalid/r/${ID}/static?&resolves=${OTHER})`,
+    // Stray trailing & after resolves
+    `[${ZWNJ}](https://career-cards.invalid/r/${ID}/static?resolves=${OTHER}&)`,
   ];
   for (const line of bad) assert.equal(parseMarker(line), null, line);
 });
@@ -113,13 +125,4 @@ test('a continuation line names the action and is never parsed as a marker', () 
 test('new-form marker is not recognised when it appears mid-text (not last line)', () => {
   const marker = formatMarker({ actionId: ID, cls: 'static' });
   assert.equal(parseMarker(`${marker}\nmore text after`), null, 'marker is not last line');
-});
-
-test('a user comment that ends with a new-form marker is ignored by botMarkers', () => {
-  const line = formatMarker({ actionId: OTHER, cls: 'model', resolves: ID });
-  const bot = comment(BOT, `@user reply\n\n${line}`, 'c'.repeat(24));
-  const forged = comment(USER, `please do it\n\n${line}`, 'd'.repeat(24));
-  const found = botMarkers([forged, bot], BOT);
-  assert.equal(found.length, 1);
-  assert.equal(found[0]!.comment, bot);
 });

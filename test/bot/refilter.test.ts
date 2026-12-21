@@ -93,15 +93,18 @@ async function setup(o: {
 
 // --- refilter-marker unit tests ---
 
+const LIST_ID = 'a'.repeat(24);
+const LIST_ID2 = 'b'.repeat(24);
+
 test('moveMarker builds comment with invisible machine link last', () => {
-  const text = moveMarker('PLACE_NOT_KEPT: "Munich"', 'listid123');
+  const text = moveMarker('PLACE_NOT_KEPT: "Munich"', LIST_ID);
   assert.ok(text.startsWith(`${MOVE_TO_IRRELEVANT_MARKER} · PLACE_NOT_KEPT: "Munich"`));
-  assert.ok(text.endsWith('\n[‌](https://career-cards.invalid/refilter/listid123)'));
+  assert.ok(text.endsWith(`\n[‌](https://career-cards.invalid/refilter/${LIST_ID})`));
 });
 
 test('parseMoveMarkerOrigin extracts origin list id; returns null for unrelated text', () => {
-  const marker = moveMarker('X: "y"', 'list-abc');
-  assert.equal(parseMoveMarkerOrigin(marker), 'list-abc');
+  const marker = moveMarker('X: "y"', LIST_ID2);
+  assert.equal(parseMoveMarkerOrigin(marker), LIST_ID2);
   assert.equal(parseMoveMarkerOrigin('no machine line here'), null);
   assert.equal(parseMoveMarkerOrigin('career-cards: hidden by re-filter · X: "y"'), null);
   // Backward compat: old form still parses.
