@@ -44,15 +44,15 @@ export const CATALOGUE: ActionSpec[] = [
     about: 'why a job you found elsewhere has no card. Or just ask "why didn\'t I get this?" on a card.',
   },
   { ...simple('refresh_board', ['refresh'], 'code', 'moves cards whose posting closed to Closed.'),
-    covers: /refresh|tidy|clean\s+up|closed|update\s+the\s+board/i },
+    covers: /\brefresh\b|\btidy (up )?the board\b|\bclean up the board\b|\bmove closed (cards|jobs|postings)\b/i },
   simple('show_last_run', ['last'], 'code', 'a summary of the latest run, with a link.'),
   { ...simple('start_run', ['run'], 'code', 'starts a manual run.'),
-    covers: /search|run|scan|look\s+for|find.*job/i },
+    covers: /\b(start|kick off|do|launch)\s+(a\s+)?(new\s+)?(run|search|scan)\b|\bsearch again\b|\brun (a )?search\b|\bfind (me )?new jobs\b/i },
   {
     id: 'refilter_column', verbs: ['refilter'], stage: 'reader', router: 'auto',
     args: NoArgs, textArgs: () => ({}), usage: 'refilter',
     about: "moves cards that no longer pass your Config to Irrelevant, and back when they pass again.",
-    covers: /refilter|filter\s+again|re-?apply|apply\s+my\s+(profile|config)|changed\s+my\s+(profile|config)/i,
+    covers: /\brefilter\b|\bfilter (the board |my jobs )?again\b|\bre-?apply (my )?(profile|config|filters)\b|\b(i )?changed my (profile|config)\b/i,
   },
 ];
 
