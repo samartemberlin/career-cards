@@ -37,7 +37,7 @@ export function decide(body: unknown, now: Date): Decision {
 }
 
 // Copy of STATIC_VERBS in src/bot/catalogue.ts (the relay bundles nothing from src/); a test keeps them equal.
-export const VERBS = new Set(['help', 'yes', 'no', 'check', 'needs', 'fit', 'cv', 'company', 'why', 'feedback', 'last', 'run']);
+export const VERBS = new Set(['help', 'yes', 'no', 'check', 'needs', 'fit', 'cv', 'company', 'why', 'feedback', 'last', 'refresh', 'run']);
 
 /** `<verb>-<shortLink>-<MMDD>-<HHMM>z` (UTC). The verb is a command word after a leading `/…` or `@…`, else `ask`. */
 export function buildLabel(text: string, card: { shortLink?: unknown; id?: unknown }, now: Date): string {

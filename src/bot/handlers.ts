@@ -6,6 +6,7 @@ import { findRunsList, parseStatusCard } from '../run/status.ts';
 import type { ProcessDeps } from '../run/process.ts';
 import type { BotApi, TComment, TMember } from '../trello/api.ts';
 import type { UserBoards } from '../trello/scoped.ts';
+import { isGuardError } from '../trello/scoped.ts';
 import type { Settings, UserConfig } from '../config/schema.ts';
 import { explainFilter } from './why.ts';
 import { applyNeeds, checkLegit } from './stages/reader.ts';
@@ -13,11 +14,14 @@ import { cvTips, explainFit } from './stages/advisor.ts';
 import { recordFeedback } from './feedback.ts';
 import { companyResearch } from './stages/company.ts';
 import type { Openings } from './stages/company.ts';
-import { parseJobKey, parseJobLink } from '../trello/cards.ts';
+import { parseJobKey, parseJobLink, isRunColumnName, normalizeListName } from '../trello/cards.ts';
+import { ensureJobLists } from '../trello/job-lists.ts';
+import { refreshBoard, closedDateLabel } from '../run/refresh.ts';
+import { makeCardCheck } from './net.ts';
 import type { UrlGuard } from '../net/safe-fetch.ts';
 import type { CallOpts, Env } from '../pipeline/llm.ts';
 
-export type OpenResult = { verdict: 'open' | 'closed' | 'unknown'; reason: string };
+export type OpenResult = { verdict: 'open' | 'closed' | 'unknown'; reason: string; blocked?: true };
 export type NetDeps = {
   fetchJd: ProcessDeps['fetchJd'];
   checkOpen: (url: string) => Promise<OpenResult>;
@@ -84,17 +88,68 @@ async function checkPosting(ctx: CommandCtx, _args: unknown): Promise<HandlerRes
   if (!key || !link) return { text: '`check` works on a job card.', uncounted: true };
 
   const result = await ctx.net.checkOpen(link);
-  if (result.verdict === 'closed') return { text: `Looks closed: ${result.reason}.`, uncounted: true };
 
-  // Open or unknown: run the legit reader and combine both answers.
+  if (result.verdict === 'closed') {
+    // Re-read before moving (invariant 13).
+    const fresh = await ctx.api.card(ctx.action.cardId);
+    if (fresh.closed) return { text: `Looks closed: ${result.reason}.`, uncounted: true };
+    const freshListName = fresh.list.name;
+    const inRunCol = isRunColumnName(freshListName);
+    const inToApply = normalizeListName(freshListName) === 'to apply';
+
+    if (inRunCol || inToApply) {
+      const label = closedDateLabel(ctx.now, ctx.settings.timezone);
+      let moved = false;
+      try {
+        const jobLists = await ensureJobLists(ctx.api, fresh.idBoard);
+        await ctx.api.comment(card.id, `Posting closed on ${label}`);
+        await ctx.api.moveCard(card.id, jobLists['Closed']);
+        moved = true;
+      } catch (e) {
+        if (isGuardError(e)) throw e;
+      }
+      return { text: `Looks closed: ${result.reason}.${moved ? ' Card moved to Closed.' : ''}`, uncounted: true };
+    }
+
+    return { text: `Looks closed: ${result.reason}.`, uncounted: true };
+  }
+
   const legit = await checkLegit(ctx, {});
   if (result.verdict === 'open') return { ...legit, text: `Still open: ${result.reason}.\n\n${legit.text}` };
-  // Unknown: include the posting link so the user can check manually.
   return { ...legit, text: `Couldn't verify if still open: ${result.reason}. Check it yourself: ${link}\n\n${legit.text}`, links: [...(legit.links ?? []), link] };
+}
+
+/** How long the /bot refresh command is allowed to run, measured from when the comment arrived. */
+const REFRESH_HANDLER_BUDGET_MS = 240_000;
+/** Minimum time before the deadline to skip starting a /bot refresh pass. */
+const REFRESH_HANDLER_MIN_REMAINING_MS = 45_000;
+
+async function refreshBoardHandler(ctx: CommandCtx, _args: unknown): Promise<HandlerResult> {
+  const arrivedAt = new Date(ctx.action.date).getTime();
+  const deadline = arrivedAt + REFRESH_HANDLER_BUDGET_MS;
+  if (deadline - Date.now() < REFRESH_HANDLER_MIN_REMAINING_MS) {
+    return { text: 'Not enough time left to refresh.' };
+  }
+
+  const checkFn = makeCardCheck(ctx.net.checkOpen, { deadline: () => deadline });
+
+  const result = await refreshBoard(ctx.api, ctx.boards.jobs, {
+    deadline,
+    timeZone: ctx.settings.timezone,
+    now: () => ctx.now,
+    checkOpen: checkFn,
+    log: ctx.log,
+    signal: ctx.signal,
+  });
+
+  const links = result.moved.slice(0, 10).map((c) => c.shortUrl);
+  const counts = `${result.moved.length} moved, ${result.unknown} couldn't check, ${result.left} left`;
+  return { text: counts, links };
 }
 
 export const HANDLERS: Partial<Record<string, Handler>> = {
   check_posting: checkPosting,
+  refresh_board: refreshBoardHandler,
   show_last_run: showLastRun,
   start_run: runNow,
   explain_filter: explainFilter as Handler,
