@@ -41,7 +41,11 @@ export class FakeTrello {
 
   private _genId(): string {
     this._idSeq++;
-    return `fa4e${this._idSeq.toString(16).padStart(20, '0')}`;
+    // Mirror real Trello IDs: first 8 hex chars = creation timestamp in seconds. Base 0xfa4f0000
+    // is above the fa4e… fixture IDs so newly generated IDs always sort first in descending-id
+    // board-cards queries and sort correctly among themselves by creation order.
+    const prefix = (0xfa4f0000 + this._idSeq).toString(16);
+    return `${prefix}${'0'.repeat(16)}`;
   }
   private _genPos(): number {
     this._posSeq++;

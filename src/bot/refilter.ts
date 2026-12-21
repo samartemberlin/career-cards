@@ -153,8 +153,10 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   // Ensure standard lists (Irrelevant, To apply) exist and find run columns.
   const jobLists = await ensureJobLists(ctx.api, ctx.boards.jobs);
   const allLists = await ctx.api.lists(ctx.boards.jobs, 'open');
-  // Newest run columns first so they are scored/moved before older ones when the budget runs out.
-  const runCols = allLists.filter((l) => isRunColumnName(l.name)).sort((a, b) => b.name.localeCompare(a.name));
+  // Newest run columns first (by creation time embedded in the Trello list id) so they are scored/moved
+  // before older ones when the budget runs out. The first 8 hex chars of a Trello id are a Unix timestamp.
+  const runCols = allLists.filter((l) => isRunColumnName(l.name))
+    .sort((a, b) => parseInt(b.id.slice(0, 8), 16) - parseInt(a.id.slice(0, 8), 16));
   const irrelevantListId = jobLists['Irrelevant'];
   const toApplyListId = jobLists['To apply'];
   const toApplyList = allLists.find((l) => l.id === toApplyListId);
@@ -299,9 +301,15 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
       const comments = await ctx.api.cardComments(item.card.id, { pageSize: 1000 });
       const listChanges = await ctx.api.cardListActions(item.card.id);
       if (!movedToIrrelevantByBot(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
-      await ctx.api.comment(item.card.id, moveBackMarker());
+      // Move first so a comment failure cannot leave the card stuck in Irrelevant.
       await ctx.api.moveCard(item.card.id, item.toListId);
       getList(item.toListId, item.toListName).back++;
+      try {
+        await ctx.api.comment(item.card.id, moveBackMarker());
+      } catch (ce) {
+        if (isGuardError(ce)) throw ce;
+        ctx.log(`refilter move-back comment ${item.card.id} failed: ${message(ce)}`);
+      }
     } catch (e) {
       if (isGuardError(e)) {
         ctx.log(`refilter stopped by the guard at ${item.card.id}: ${message(e)}`);

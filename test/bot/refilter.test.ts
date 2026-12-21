@@ -308,6 +308,21 @@ test('two run columns: both scanned, reply shows each', async () => {
   assert.match(r.text, /Nov 18/);
 });
 
+test('newest run column (by list id creation time) is processed first', async () => {
+  const s = await setup();
+  // col2 is created after column, so its Trello id encodes a later timestamp → sorted first.
+  const col2 = await s.raw.createList(BOARDS.jobs, 'Dec 2 · 01:00', 'bottom');
+  await s.card('5 · Acme — Editor', desc('k:dec2', 'Munich'), col2.id);
+  const r = await s.run();
+  // Both columns have failing cards. Reply lists are in processing order (Map insertion order).
+  // Dec 2 · 01:00 must appear before Nov 17 · 01:00 in the reply.
+  const dec2Pos = r.text.indexOf('Dec 2');
+  const nov17Pos = r.text.indexOf('Nov 17');
+  assert.ok(dec2Pos !== -1, 'Dec 2 column appears in reply');
+  assert.ok(nov17Pos !== -1, 'Nov 17 column appears in reply');
+  assert.ok(dec2Pos < nov17Pos, 'Dec 2 (newer id) listed before Nov 17 (older id)');
+});
+
 test('race: card moved to another list between plan and apply — not moved to Irrelevant', async () => {
   const s = await setup();
   const realCard = s.api.card;
@@ -402,20 +417,21 @@ test('archived card in Irrelevant is not moved back', async () => {
   assert.equal(await s.inList(s.munich), s.irrelevant.id, 'not moved back');
 });
 
-test('move-back posts comment before moveCard', async () => {
+test('move-back: moveCard (PUT) before comment (POST) so a comment failure cannot leave the card stuck', async () => {
   const s = await setup();
   await s.run();
   s.loosen();
   await s.run();
   assert.equal(await s.inList(s.munich), s.column.id, 'restored');
-  // Writes on munich: POST comment, then PUT move.
+  // Writes on munich across both runs: [POST, PUT, PUT, POST]
+  //   Run 1 move-out: POST (marker comment), PUT (move to Irrelevant)
+  //   Run 2 move-back: PUT (move back first), POST (marker comment after)
   const writes = s.fake.requests.filter((q) => q.method !== 'GET' && q.path.includes(s.munich.id));
-  // First write: POST (move-to-Irrelevant comment); second: PUT (move out); third: POST (move-back comment); fourth: PUT (move back)
   const methods = writes.map((q) => q.method);
-  const postIdx = methods.lastIndexOf('POST');
   const putIdx = methods.lastIndexOf('PUT');
-  assert.ok(postIdx < putIdx, 'move-back comment (POST) before moveCard (PUT)');
-  // The card now carries the move-back comment.
+  const postIdx = methods.lastIndexOf('POST');
+  assert.ok(putIdx < postIdx, 'moveCard (PUT) before move-back comment (POST)');
+  // The card carries the move-back comment.
   const comments = s.fake.commentsOn(s.munich.id);
   assert.ok(comments.some((t) => t === MOVE_BACK_MARKER), 'move-back marker comment found on card');
 });
