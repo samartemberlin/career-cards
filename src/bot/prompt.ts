@@ -154,7 +154,12 @@ export function routerMessages(input: RouterInput): Message[] {
   const { ctx } = input;
   const cardMask = ctx.board === 'profiles' ? m.all : m.details;
   const conversation = ctx.conversation.map((c) => {
-    const text = c.byBot ? c.text.split('\n').filter((l) => !l.trim().startsWith(MARKER_PREFIX) && !l.trim().startsWith(CONT_PREFIX)).join('\n') : c.text;
+    const text = c.byBot
+      ? c.text.split('\n').filter((l) => {
+          const t = l.trim();
+          return !t.startsWith(MARKER_PREFIX) && !t.startsWith(CONT_PREFIX) && !t.includes('career-cards.invalid');
+        }).join('\n')
+      : c.text;
     return `${c.date} ${c.author}${c.byBot ? BOT_LINE : ''}: ${oneLine(text)}`;
   });
   const card = [`Board: ${ctx.board}`, `List: ${ctx.card.list}`, `Name: ${ctx.card.name}`, '', ctx.card.desc].join('\n');

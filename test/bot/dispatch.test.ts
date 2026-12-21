@@ -77,7 +77,7 @@ function action(text: string, o: { id?: string; cardId?: string } = {}): Comment
 }
 
 const unescape = (s: string) => s.replace(/\\(.)/g, '$1');
-const body = (c: string) => unescape(c.split('\n').filter((l) => !l.startsWith('career-cards-reply:')).join('\n').trim());
+const body = (c: string) => unescape(c.split('\n').filter((l) => !l.startsWith('career-cards-reply:') && !l.includes('career-cards.invalid')).join('\n').trim());
 const markerOf = (c: string): ReplyMarker => parseMarker(c)!;
 
 async function say(s: S, text: string, o: { id?: string } = {}) {

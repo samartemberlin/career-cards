@@ -127,7 +127,7 @@ test('byId: commentCard on a user board → gate passes, handler runs, logs bot:
   assert.ok(logs.includes('bot: verb help'), `expected verb log; got: ${logs.join(' | ')}`);
   assert.ok(logs.some((l) => l === `bot: action ${id} handled`), `expected handled log; got: ${logs.join(' | ')}`);
   // Handler replied once
-  assert.equal(fake.commentsOn(JOB_CARD).filter((c) => c.includes('career-cards-reply:')).length, 1);
+  assert.equal(fake.commentsOn(JOB_CARD).filter((c) => c.includes('career-cards-reply:') || c.includes('career-cards.invalid')).length, 1);
 });
 
 // ── drop: not found ───────────────────────────────────────────────────────
@@ -275,7 +275,7 @@ test('byId: marker appears between gate and reply → drop <id>: answered, zero 
 
   assert.equal(code, 0);
   assert.ok(logs.includes(`drop ${id}: answered`), `expected drop answered; got: ${logs.join(' | ')}`);
-  assert.equal(fake.commentsOn(JOB_CARD).filter((c) => c.includes('career-cards-reply:')).length, 0, 'zero replies expected');
+  assert.equal(fake.commentsOn(JOB_CARD).filter((c) => c.includes('career-cards-reply:') || c.includes('career-cards.invalid')).length, 0, 'zero replies expected');
 });
 
 // ── two sequential calls → one reply ─────────────────────────────────────
@@ -302,7 +302,7 @@ test('two sequential byId calls for the same action → one reply, second drops 
   assert.equal(code2, 0);
   assert.ok(logs2.includes(`drop ${id}: answered`), `second call logs: ${logs2.join(' | ')}`);
   // Exactly one reply posted (from the first call only)
-  const replies = fake.commentsOn(JOB_CARD).filter((c) => c.includes('career-cards-reply:'));
+  const replies = fake.commentsOn(JOB_CARD).filter((c) => c.includes('career-cards-reply:') || c.includes('career-cards.invalid'));
   assert.equal(replies.length, 1, `expected one reply, got ${replies.length}`);
 });
 
