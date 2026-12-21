@@ -121,7 +121,7 @@ async function say(s: S, text: string) {
 }
 
 const unescape = (t: string) => t.replace(/\\(.)/g, '$1');
-const body = (c: string) => unescape(c.split('\n').filter((l) => !l.startsWith('career-cards-reply:')).join('\n').trim());
+const body = (c: string) => unescape(c.split('\n').filter((l) => !l.startsWith('career-cards-reply:') && !l.includes('career-cards.invalid')).join('\n').trim());
 const allComments = (s: S) => [JOB_CARD, s.feedbackCard, SETTINGS_CARD].flatMap((c) => s.fake.commentsOn(c));
 const pending = async (s: S) => findPending(await s.api.cardComments(JOB_CARD), { botId: s.deps.me.id, now: NOW });
 /** The listed links but the card's own posting link, which the gullible advisor mentions. */

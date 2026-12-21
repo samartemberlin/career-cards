@@ -29,7 +29,9 @@ export function decide(body: unknown, now: Date): Decision {
   const text = typeof data.text === 'string' ? data.text.trim() : '';
   if (!text.startsWith('/') && !text.includes('@')) return { drop: 'no-keyword' };
   // Every part of the bot's own replies carries a marker line (src/bot/marker.ts, src/bot/reply.ts); the job would drop them.
-  if (/career-cards-reply/i.test(text)) return { drop: 'own-reply' };
+  // Old form: career-cards-reply: … / career-cards-reply-cont: …  New form: [<ZWNJ>](https://career-cards.invalid/…)
+  // Note: a user comment that quotes a bot reply verbatim is also dropped here; acceptable trade-off for a text-only gate.
+  if (/career-cards-reply|career-cards\.invalid/i.test(text)) return { drop: 'own-reply' };
   const card = obj(data.card);
   const ids = { action_id: action.id, card_id: card.id, board_id: obj(data.board).id ?? obj(obj(body).model).id };
   if (!Object.values(ids).every((v) => typeof v === 'string' && HEX24.test(v))) return { drop: 'bad-ids' };

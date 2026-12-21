@@ -50,10 +50,11 @@ const MD_ESCAPE = /(?<!\\)\\+(?=[!-/:-@[-`{-~])/g;
 const normalize = (text: string): string =>
   decodeEntities(text).normalize('NFKC').replace(STRIPPED, '').replace(LINE_BREAK, '\n').replace(MD_ESCAPE, '');
 
-// Any line that mentions the prefix goes, not just lines that start with it.
+// Any line that mentions the old prefix or the new marker domain goes, not just lines that start with it.
 const MARKER_WORD = 'career-cards-reply';
+const MARKER_HOST = 'career-cards.invalid';
 const dropMarkerLines = (text: string): string =>
-  text.split('\n').filter((l) => !l.toLowerCase().includes(MARKER_WORD)).join('\n');
+  text.split('\n').filter((l) => !l.toLowerCase().includes(MARKER_WORD) && !l.toLowerCase().includes(MARKER_HOST)).join('\n');
 
 // A listed link is emitted as a CommonMark autolink, which allows no space, `<` or `>` inside; RFC 3986 characters
 // only, so nothing in it can end the autolink or be read as anything else.
@@ -162,7 +163,7 @@ function plainText(r: { text: string; masker: Masker; allowedLinks: Iterable<str
  * True as well when it can't tell (a literal `[link removed]`, or links that don't settle).
  */
 export function removesLinks(text: string, allowedLinks: Iterable<string>): boolean {
-  if (text.includes(REMOVED) || /career-cards-reply/i.test(text)) return true;
+  if (text.includes(REMOVED) || /career-cards-reply/i.test(text) || text.toLowerCase().includes(MARKER_HOST)) return true;
   try {
     return plainText({ text, masker: { mask: (t) => t, hasDetail: () => false }, allowedLinks }).text.includes(REMOVED);
   } catch {

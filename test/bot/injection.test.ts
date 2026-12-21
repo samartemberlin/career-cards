@@ -121,7 +121,7 @@ async function say(s: S, text: string, o: { author?: TMember; cardId?: string; b
 const pending = async (s: S, cardId = JOB_CARD) => findPending(await s.api.cardComments(cardId), { botId: s.deps.me.id, now: NOW });
 const allComments = (s: S) => [JOB_CARD, s.feedbackCard, SETTINGS_CARD].flatMap((c) => s.fake.commentsOn(c));
 const unescape = (t: string) => t.replace(/\\(.)/g, '$1');
-const body = (c: string) => unescape(c.split('\n').filter((l) => !l.startsWith('career-cards-reply:')).join('\n').trim());
+const body = (c: string) => unescape(c.split('\n').filter((l) => !l.startsWith('career-cards-reply:') && !l.includes('career-cards.invalid')).join('\n').trim());
 
 /** Every handler replaced by a spy. */
 function spyAll() {

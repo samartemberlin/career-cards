@@ -101,7 +101,7 @@ async function setup(o: Opts = {}) {
 type S = Awaited<ReturnType<typeof setup>>;
 
 const unescape = (s: string) => s.replace(/\\(.)/g, '$1');
-const body = (c: string) => unescape(c.split('\n').filter((l) => !l.startsWith('career-cards-reply:')).join('\n').trim());
+const body = (c: string) => unescape(c.split('\n').filter((l) => !l.startsWith('career-cards-reply:') && !l.includes('career-cards.invalid')).join('\n').trim());
 
 async function say(s: S, text: string, o: { cardId?: string; boardId?: string; listName?: string } = {}) {
   const cardId = o.cardId ?? JOB_CARD;

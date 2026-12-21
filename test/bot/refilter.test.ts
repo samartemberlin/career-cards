@@ -93,17 +93,22 @@ async function setup(o: {
 
 // --- refilter-marker unit tests ---
 
-test('moveMarker builds comment with machine line last', () => {
-  const text = moveMarker('PLACE_NOT_KEPT: "Munich"', 'listid123');
+const LIST_ID = 'a'.repeat(24);
+const LIST_ID2 = 'b'.repeat(24);
+
+test('moveMarker builds comment with invisible machine link last', () => {
+  const text = moveMarker('PLACE_NOT_KEPT: "Munich"', LIST_ID);
   assert.ok(text.startsWith(`${MOVE_TO_IRRELEVANT_MARKER} · PLACE_NOT_KEPT: "Munich"`));
-  assert.ok(text.endsWith('\ncareer-cards-refilter: from=listid123'));
+  assert.ok(text.endsWith(`\n[‌](https://career-cards.invalid/refilter/${LIST_ID})`));
 });
 
 test('parseMoveMarkerOrigin extracts origin list id; returns null for unrelated text', () => {
-  const marker = moveMarker('X: "y"', 'list-abc');
-  assert.equal(parseMoveMarkerOrigin(marker), 'list-abc');
+  const marker = moveMarker('X: "y"', LIST_ID2);
+  assert.equal(parseMoveMarkerOrigin(marker), LIST_ID2);
   assert.equal(parseMoveMarkerOrigin('no machine line here'), null);
   assert.equal(parseMoveMarkerOrigin('career-cards: hidden by re-filter · X: "y"'), null);
+  // Backward compat: old form still parses.
+  assert.equal(parseMoveMarkerOrigin('career-cards: moved to Irrelevant by refilter · X: "y"\ncareer-cards-refilter: from=list-old'), 'list-old');
 });
 
 test('isMoveToIrrelevantMarker checks prefix', () => {
@@ -174,8 +179,8 @@ test('filter-failing card is moved to Irrelevant with comment, comment posted be
   assert.equal(comments.length, 1);
   assert.ok(comments[0]!.startsWith(MOVE_TO_IRRELEVANT_MARKER), 'comment starts with marker prefix');
   assert.ok(comments[0]!.includes('PLACE_NOT_KEPT'), 'comment includes rule id');
-  assert.ok(comments[0]!.includes('\ncareer-cards-refilter: from='), 'comment has machine line with origin list');
-  assert.ok(comments[0]!.endsWith(s.column.id), 'machine line records origin list id');
+  assert.ok(comments[0]!.includes('\n[‌](https://career-cards.invalid/refilter/'), 'comment has invisible machine link with origin list');
+  assert.ok(comments[0]!.endsWith(`)`) && comments[0]!.includes(s.column.id), 'machine link records origin list id');
   // Comment posted before move: POST then PUT
   const writes = s.fake.requests.filter((q) => q.method !== 'GET' && q.path.includes(s.munich.id));
   assert.deepEqual(writes.map((q) => q.method), ['POST', 'PUT'], 'comment (POST) before move (PUT)');
