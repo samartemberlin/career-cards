@@ -290,9 +290,10 @@ test('bot replies in the conversation are marked untrusted', async () => {
 
 // --- covers + question-guard tests ---
 
-// Extract the question-form example sentences from helpText (the user guide's tables).
-// Action-naming sentences ('search again', 'refresh', 'refilter') are covered by the positive test.
-// Each line is stripped of its ' — description' suffix so only the user-typed portion remains.
+// Extract every example sentence from helpText (the user guide's tables), stripping the ' — description' suffix.
+// Exclude only sentences that name an action on purpose; they go in the positive test instead.
+// Task 7 sentences (e.g. 'not for me, too senior') are automatically tested when added to helpText.
+const HELP_ACTION_PHRASES = new Set(['search again', 'refresh', 'refilter']);
 const HELP_SENTENCES: string[] = helpText('@samplebot')
   .split('\n')
   .filter((l) => l.startsWith('- @samplebot ') || l.startsWith('Ask '))
@@ -304,7 +305,7 @@ const HELP_SENTENCES: string[] = helpText('@samplebot')
     // '- @samplebot what did the last run find? — ...' → '@samplebot what did the last run find?'
     return l.slice('- '.length).replace(/\s+—.*$/, '').trim();
   })
-  .filter((l) => l.startsWith('@samplebot ') && l.includes('?'));
+  .filter((l) => l.startsWith('@samplebot ') && !HELP_ACTION_PHRASES.has(l.slice('@samplebot '.length)));
 
 // Hand-picked phrases that must never trigger a side-effect action even when covers would naively match.
 const HAND_PICKED_PHRASES = [
