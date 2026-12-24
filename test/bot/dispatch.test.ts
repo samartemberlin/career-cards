@@ -15,7 +15,6 @@ import { serialStarter, startRun } from '../../src/serve/runs.ts';
 import type { CommandCtx, Handler } from '../../src/bot/handlers.ts';
 import { formatMarker, parseMarker } from '../../src/bot/marker.ts';
 import type { ReplyMarker } from '../../src/bot/marker.ts';
-import { proposal } from '../../src/bot/confirm.ts';
 import { loadUsage } from '../../src/bot/caps.ts';
 import type { RunTrigger } from '../../src/run/stats.ts';
 import { FakeTrello } from '../support/fake-trello.ts';
@@ -56,8 +55,7 @@ function setup() {
     env: { TRELLO_TOKEN: SECRET },
   };
   const detailsCard = fake.openCardId(BOARDS.profiles, 'Personal details', 'About me');
-  const feedbackCard = fake.openCardId(BOARDS.profiles, 'Feedback', 'Content editor');
-  return { fake, raw, api, deps, logs, starts, starter, detailsCard, feedbackCard };
+  return { fake, raw, api, deps, logs, starts, starter, detailsCard };
 }
 
 type S = ReturnType<typeof setup>;
@@ -87,26 +85,20 @@ async function say(s: S, text: string, o: { id?: string } = {}) {
   return { a, posted: s.fake.commentsOn(JOB_CARD).slice(before) };
 }
 
-function propose(s: S, askId: string) {
-  const p = proposal({ id: 'start_run', args: {} }, new Date(NOW.getTime() - 10 * 60_000));
-  s.fake.addComment(JOB_CARD, s.deps.me, `Start a run?\n\n${formatMarker({ actionId: askId, cls: 'static', proposal: p })}`,
-    new Date(NOW.getTime() - 10 * 60_000));
-}
-
 function withHandler(id: string, h: Handler) {
   const old = HANDLERS[id];
   HANDLERS[id] = h;
   return () => { HANDLERS[id] = old; };
 }
 
-test('@samplebot help → one comment listing last and run with the keyword, marker class static', async () => {
+test('@samplebot help → one comment with the help text; has run and last sections; marker class static', async () => {
   const s = await ready(setup());
   const { a, posted } = await say(s, '@samplebot help');
   assert.equal(posted.length, 1);
   const text = body(posted[0]!);
-  assert.match(text, /\/bot last — /);
-  assert.match(text, /\/bot run — /);
-  assert.match(text, /\/bot yes \/ \/bot no — /);
+  assert.match(text, /\/bot search again — /);
+  assert.match(text, /last run find/);
+  assert.doesNotMatch(text, /\/bot yes/);
   assert.deepEqual(markerOf(posted[0]!), { actionId: a.id, cls: 'static' });
 });
 
@@ -167,14 +159,14 @@ test('@samplebot run while a run is in progress → busy, no start', async () =>
 
 test('a catalogued verb with no handler → `<verb>` isn\'t available yet.', async () => {
   const s = await ready(setup());
-  const saved = HANDLERS.company_research;
-  delete HANDLERS.company_research;
+  const saved = HANDLERS.show_last_run;
+  delete HANDLERS.show_last_run;
   try {
-    const { posted } = await say(s, '@samplebot company');
-    assert.equal(body(posted[0]!), "`company` isn't available yet.");
-    assert.equal(markerOf(posted[0]!).cls, 'research');
+    const { posted } = await say(s, '@samplebot last');
+    assert.equal(body(posted[0]!), "`last` isn't available yet.");
+    assert.equal(markerOf(posted[0]!).cls, 'static');
   } finally {
-    HANDLERS.company_research = saved;
+    HANDLERS.show_last_run = saved;
   }
 });
 
@@ -240,20 +232,6 @@ test('101st static command in 24 h → cap refusal; the refusal does not count',
   assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).static, 100);
 });
 
-test('a yes over the cap says the proposal is closed and runs nothing', async () => {
-  const s = await ready(setup());
-  for (let i = 0; i < 100; i++) {
-    s.fake.addComment(JOB_CARD, s.deps.me, `ok\n\n${formatMarker({ actionId: newId(), cls: 'static' })}`, new Date(NOW.getTime() - 3_600_000));
-  }
-  propose(s, newId());
-  const { posted } = await say(s, '@samplebot yes');
-  assert.deepEqual(s.starts, []);
-  assert.deepEqual(posted.map(body), [
-    'Daily limit reached: 100 commands a day (raise `static_per_day` under caps on the Settings card). That proposal is closed now; ask for it again tomorrow.',
-  ]);
-  assert.equal(markerOf(posted[0]!).cls, 'refusal');
-});
-
 test('a Personal details card missing → the fix list, uncounted, nothing else', async () => {
   const s = await ready(setup());
   await s.raw.setCardClosed(s.detailsCard, true);
@@ -278,108 +256,16 @@ test('an incomplete board: every verb gets the fix list, with no card links', as
   }
 });
 
-test('yes with a pending start_run proposal starts one run and marks it resolved', async () => {
-  const s = await ready(setup());
-  const ask = newId();
-  propose(s, ask);
-  const { a, posted } = await say(s, '@samplebot yes');
-  assert.deepEqual(s.starts, ['manual']);
-  assert.equal(posted.length, 2);
-  assert.deepEqual(markerOf(posted[0]!), { actionId: a.id, cls: 'static', resolves: ask });
-  assert.equal(body(posted[0]!), 'Confirmed: run.');
-  assert.deepEqual(markerOf(posted[1]!), { actionId: a.id, cls: 'refusal' });
-  assert.equal(body(posted[1]!), 'Run started. Its status card will appear on top of System › Runs.');
-});
-
-test('/bot yes confirms like @samplebot yes; a custom keyword from Settings replaces /bot', async () => {
-  const s = await ready(setup());
-  const ask = newId();
-  propose(s, ask);
-  const { posted } = await say(s, '/bot yes');
-  assert.deepEqual(s.starts, ['manual']);
-  assert.equal(body(posted[0]!), 'Confirmed: run.');
-
+test('a custom keyword from Settings replaces /bot', async () => {
   const c = await ready(setup());
   c.fake.setCardDesc(SETTINGS_CARD, '```yaml\nproviders: [claude]\nallowed_members: [usera]\nbot_keyword: /jobs\n```');
-  propose(c, newId());
-  assert.deepEqual((await say(c, '/bot no')).posted, [], '/bot is not the keyword any more');
+  assert.deepEqual((await say(c, '/bot run')).posted, [], '/bot is not the keyword any more');
   assert.equal(c.logs.filter((l) => l.endsWith(': no mention')).length, 1);
-  await say(c, '/JOBS yes');
+  await say(c, '/JOBS run');
   assert.deepEqual(c.starts, ['manual']);
   const help = await say(c, '/jobs help');
-  assert.match(body(help.posted[0]!), /\/jobs yes \/ \/jobs no — /);
-});
-
-test('feedback static verb: direct @samplebot feedback posts at once with class static', async () => {
-  const s = await ready(setup());
-  const { a, posted } = await say(s, '@samplebot feedback great team');
-  assert.equal(posted.length, 1);
-  assert.equal(markerOf(posted[0]!).cls, 'static');
-  assert.match(body(posted[0]!), /Recorded on/);
-  assert.equal(s.fake.commentsOn(s.feedbackCard).length, 1);
-});
-
-test('yes on a record_feedback proposal posts it once', async () => {
-  const s = await ready(setup());
-  const ask = newId();
-  const feedbackText = 'great culture, fast replies';
-  const p = proposal({ id: 'record_feedback', args: { text: feedbackText } }, new Date(NOW.getTime() - 10 * 60_000));
-  s.fake.addComment(JOB_CARD, s.deps.me, `Leave feedback?\n\n${formatMarker({ actionId: ask, cls: 'static', proposal: p })}`,
-    new Date(NOW.getTime() - 10 * 60_000));
-  const { a, posted } = await say(s, '@samplebot yes');
-  assert.equal(posted.length, 2);
-  assert.deepEqual(markerOf(posted[0]!), { actionId: a.id, cls: 'static', resolves: ask });
-  assert.equal(body(posted[0]!), 'Confirmed: feedback.');
-  assert.deepEqual(markerOf(posted[1]!), { actionId: a.id, cls: 'refusal' });
-  assert.match(body(posted[1]!), /Recorded on/);
-  assert.equal(s.fake.commentsOn(s.feedbackCard).length, 1);
-});
-
-test('two yes comments queued back to back start one run', async () => {
-  const s = await ready(setup());
-  propose(s, newId());
-  await say(s, '@samplebot yes');
-  const { posted } = await say(s, '@samplebot yes');
-  assert.deepEqual(s.starts, ['manual']);
-  assert.equal(body(posted[0]!), 'Nothing to confirm on this card.');
-});
-
-test('two concurrent yes comments start one run', async () => {
-  const s = await ready(setup());
-  propose(s, newId());
-  await Promise.all([handleComment(s.deps, action('@samplebot yes')), handleComment(s.deps, action('@samplebot yes'))]);
-  assert.deepEqual(s.starts, ['manual']);
-  assert.equal(s.fake.commentsOn(JOB_CARD).filter((c) => body(c) === 'Nothing to confirm on this card.').length, 1);
-});
-
-test('when the resolution reply cannot be posted, the run does not start', async () => {
-  const s = await ready(setup());
-  propose(s, newId());
-  s.fake.failNext('POST', /\/actions\/comments$/, 400);
-  await say(s, '@samplebot yes');
-  assert.deepEqual(s.starts, []);
-  assert.match(s.logs.at(-1)!, /^comment fa4e[0-9a-f]{20} failed: /);
-});
-
-test('no → Cancelled., then yes → nothing to confirm', async () => {
-  const s = await ready(setup());
-  const ask = newId();
-  propose(s, ask);
-  const no = await say(s, '@samplebot no');
-  assert.equal(body(no.posted[0]!), 'Cancelled.');
-  assert.equal(markerOf(no.posted[0]!).resolves, ask);
-  const yes = await say(s, '@samplebot yes');
-  assert.equal(body(yes.posted[0]!), 'Nothing to confirm on this card.');
-  assert.deepEqual(s.starts, []);
-});
-
-test('an expired proposal → asks again', async () => {
-  const s = await ready(setup());
-  const p = proposal({ id: 'start_run', args: {} }, new Date(NOW.getTime() - 25 * 3_600_000));
-  s.fake.addComment(JOB_CARD, s.deps.me, `Start?\n\n${formatMarker({ actionId: newId(), cls: 'static', proposal: p })}`,
-    new Date(NOW.getTime() - 25 * 3_600_000));
-  const { posted } = await say(s, '@samplebot yes');
-  assert.equal(body(posted[0]!), 'That proposal expired (24 h). Ask again.');
+  assert.match(body(help.posted[0]!), /\/jobs search again — /);
+  assert.doesNotMatch(body(help.posted[0]!), /\/jobs yes/);
 });
 
 test('a handler that throws with a secret in its message → the constant failure reply; the log has *** not the secret', async () => {
@@ -572,46 +458,6 @@ test('the next comment on the card waits for the timed-out one until the grace e
   }
 });
 
-test('two queued yes comments around a timeout run the action once: hung in the action', async () => {
-  const s = await ready(setup());
-  Object.assign(s.deps, FAST);
-  propose(s, newId());
-  const hold = gate();
-  s.starter.start = async (t) => { s.starts.push(t); await hold.p; };
-  const first = action('@samplebot yes');
-  const p1 = handleComment(s.deps, first);
-  await handleComment(s.deps, action('@samplebot yes'));
-  await p1;
-  hold.open();
-  await until(() => s.logs.some((l) => l.startsWith(`comment ${first.id} failed: AbortError`)), 'the late reply was refused');
-  assert.deepEqual(s.starts, ['manual']);
-  assert.deepEqual(s.fake.commentsOn(JOB_CARD).slice(1).map(body), ['Confirmed: run.', 'Nothing to confirm on this card.']);
-});
-
-test('two queued yes comments around a timeout run the action once: hung before the confirmation', async () => {
-  const s = await ready(setup());
-  Object.assign(s.deps, FAST);
-  propose(s, newId());
-  const hold = gate();
-  let held = false;
-  s.deps.api = {
-    ...s.api,
-    boardComments: async (...x) => {
-      if (!held) { held = true; await hold.p; }
-      return s.api.boardComments(...x);
-    },
-  };
-  const first = action('@samplebot yes');
-  const p1 = handleComment(s.deps, first);
-  await handleComment(s.deps, action('@samplebot yes'));
-  await p1;
-  hold.open();
-  await until(() => s.logs.some((l) => l.startsWith(`comment ${first.id} failed: AbortError`)), 'the stale yes was refused');
-  assert.deepEqual(s.starts, ['manual']);
-  assert.deepEqual(s.fake.commentsOn(JOB_CARD).slice(1).map(body),
-    ['Confirmed: run.', 'Run started. Its status card will appear on top of System › Runs.']);
-});
-
 test('a run check refused at the timeout does not jam the serial starter', async () => {
   const s = await ready(setup());
   Object.assign(s.deps, FAST);
@@ -636,66 +482,37 @@ test('a run check refused at the timeout does not jam the serial starter', async
 
 test('an uncounted result is posted as refusal and does not count', async () => {
   const s = await ready(setup());
-  const restore = withHandler('explain_fit', async () => ({ text: '`fit` works on job cards only.', uncounted: true }));
+  const restore = withHandler('start_run', async () => ({ text: '`run` works on a system card only.', uncounted: true }));
   try {
-    const { posted } = await say(s, '@samplebot fit');
+    const { posted } = await say(s, '@samplebot run');
     assert.equal(markerOf(posted[0]!).cls, 'refusal');
   } finally {
     restore();
   }
-  assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).model, 0);
+  assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).static, 0);
 });
 
 test('a reply that fails masking posts the constant line, counted', async () => {
   const s = await ready(setup());
   s.fake.setCardDesc(s.detailsCard, `${(await s.raw.card(s.detailsCard)).desc}\n[USER]`);
-  const restore = withHandler('explain_fit', async () => ({ text: 'about [US\u200BER]' }));
+  const restore = withHandler('start_run', async () => ({ text: 'about [US\u200BER]' }));
   try {
-    const { posted } = await say(s, '@samplebot fit');
+    const { posted } = await say(s, '@samplebot run');
     assert.deepEqual(posted.map(body), ["I couldn't post my answer: masking failed on it. Check the Personal details card."]);
-    assert.equal(markerOf(posted[0]!).cls, 'model');
+    assert.equal(markerOf(posted[0]!).cls, 'static');
   } finally {
     restore();
   }
-  assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).model, 1);
+  assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).static, 1);
 });
 
-test('@samplebot check on a job card posts one model-class reply', async () => {
+test('@samplebot check on a job card posts a liveness verdict, no model call', async () => {
   const s = await ready(setup());
-  const m = fakeModel(() => JSON.stringify({
-    tier: 'proceed_with_caution',
-    signals: [{ signal: 'freshness', finding: 'Posted ten days ago.', weight: 'positive' }],
-    notes: 'A common role.',
-  }));
-  s.deps.env = { ...s.deps.env, PATH: '/usr/bin', HOME: '/home/app', CLAUDE_CODE_OAUTH_TOKEN: 'tok-claude-0000', LLM_RPM: '0' };
-  s.deps.call = m.call;
   const { a, posted } = await say(s, '@samplebot check');
-  assert.equal(m.calls.length, 1);
-  assert.equal(m.calls[0]!.stage, 'reader/legit');
   assert.equal(posted.length, 1);
   const replyBody = body(posted[0]!);
-  const lines = replyBody.split('\n');
-  // check prepends the liveness line (checkOpen returns verdict:'unknown' in setup)
-  assert.match(lines[0]!, /^Couldn't verify if still open:.*Check it yourself:/);
-  assert.equal(lines[2], 'Mixed signals: proceed with caution');
-  assert.equal(lines[3], '- ✅ Freshness: Posted ten days ago.');
-  // 'A common role.' precedes the Links footer added for the self-check link.
-  const mainText = replyBody.split('\n\nLinks:\n')[0]!;
-  assert.equal(mainText.split('\n').at(-1), 'A common role.');
-  assert.deepEqual(markerOf(posted[0]!), { actionId: a.id, cls: 'model' });
-  assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).model, 1);
-});
-
-test('@samplebot fit on a job card posts one model-class reply with the card score', async () => {
-  const s = await ready(setup());
-  const m = fakeModel(() => JSON.stringify({ summary: 'A close match.', strengths: ['Editing.'], gaps: [], dealbreakers: [] }));
-  s.deps.env = { ...s.deps.env, PATH: '/usr/bin', HOME: '/home/app', CLAUDE_CODE_OAUTH_TOKEN: 'tok-claude-0000', LLM_RPM: '0' };
-  s.deps.call = m.call;
-  const { a, posted } = await say(s, '@samplebot fit');
-  assert.equal(m.calls.length, 1);
-  assert.equal(m.calls[0]!.stage, 'advisor/fit');
-  assert.equal(posted.length, 1);
-  assert.deepEqual(body(posted[0]!).split('\n').slice(0, 4), ['Scored 9/10. A close match.', '', 'Strong points:', '- Editing.']);
-  assert.deepEqual(markerOf(posted[0]!), { actionId: a.id, cls: 'model' });
-  assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).model, 1);
+  // checkOpen returns verdict:'unknown' in setup
+  assert.match(replyBody, /Couldn't verify if still open:/);
+  assert.deepEqual(markerOf(posted[0]!), { actionId: a.id, cls: 'static' });
+  assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).model, 0);
 });

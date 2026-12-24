@@ -1,14 +1,9 @@
-// The reader stage: answers from the job card's own text, with no profile, no tools and no network.
+// The reader stage: schemas, renderers and utilities kept as a seam for Task 7.
 import { z } from 'zod';
-import { isoDateIn } from '../../run/process.ts';
 import type { TCard } from '../../trello/api.ts';
 import { parseJobCard } from '../context.ts';
 import type { JobFields } from '../context.ts';
-import type { CommandCtx, Handler, HandlerResult } from '../handlers.ts';
-import { readerMessages } from '../prompt.ts';
-import type { EarlierPosting, ReaderInput } from '../prompt.ts';
-import { callStage, oneLine as line, stageErrorReply } from './call.ts';
-import { isReply, loadJob, stageOpts, withMasking } from './handler.ts';
+import { oneLine as line } from './call.ts';
 
 export const LEGIT_SIGNALS = ['freshness', 'description_quality', 'reposting', 'role_market_context',
   'employment_classification', 'benefits_country_mismatch', 'buzzword_mismatch', 'scam_markers'] as const;
@@ -35,6 +30,7 @@ export const NeedsSchema = z.object({
 }).strict();
 export type Needs = z.infer<typeof NeedsSchema>;
 
+export type EarlierPosting = { title: string; created: string; closed: boolean };
 const EARLIER_MAX = 10;
 const GENDER_MARK = /\(\s*(?:[mwfdxi*](?:\s*[/|,]\s*(?:[mwfdxi*]|divers|div))+|all genders?|gn\*?)\s*\)/giu;
 
@@ -114,23 +110,3 @@ export function renderNeeds(v: Needs, cardDeadline = ''): string {
   return lines.join('\n');
 }
 
-async function readerStage(ctx: CommandCtx, kind: 'legit' | 'needs'): Promise<HandlerResult> {
-  const loaded = await loadJob(ctx, kind);
-  if (isReply(loaded)) return loaded;
-  const { cc, job } = loaded;
-  const earlier = kind === 'legit' ? earlierPostings(await ctx.api.allCards(ctx.boards.jobs), job, cc.card.id) : [];
-  const input: ReaderInput = { job, earlier, today: isoDateIn(ctx.now, ctx.settings.timezone) };
-  const messages = await withMasking(ctx, (m) => readerMessages(kind, input, m));
-  if (isReply(messages)) return messages;
-
-  const o = stageOpts(ctx);
-  try {
-    if (kind === 'legit') return { text: renderLegit((await callStage(messages, LegitSchema, o)).value, earlier) };
-    return { text: renderNeeds((await callStage(messages, NeedsSchema, o)).value, job.deadline) };
-  } catch (e) {
-    return { text: stageErrorReply(e, ctx.log) };
-  }
-}
-
-export const checkLegit: Handler = (ctx) => readerStage(ctx, 'legit');
-export const applyNeeds: Handler = (ctx) => readerStage(ctx, 'needs');

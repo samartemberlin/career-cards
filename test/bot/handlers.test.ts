@@ -31,7 +31,12 @@ function setup(starter: RunStarter = { isRunning: async () => false, start: asyn
   return { fake, raw, ctx, logs };
 }
 
-const statusDesc = (iso: string) => `Scanned 9\n\ncareer-cards-run: ${iso} ok`;
+const statusDesc = (iso: string, deferredLine?: string) => [
+  'Scanned 9',
+  ...(deferredLine ? [deferredLine] : []),
+  '',
+  `career-cards-run: ${iso} ok`,
+].join('\n');
 
 test('show_last_run: the top status card in Runs, skipping cards without the contract line', async () => {
   const s = setup();
@@ -51,6 +56,22 @@ test('show_last_run: a Runs list without status cards, or no Runs list → No ru
   assert.deepEqual(await HANDLERS['show_last_run']!(s.ctx, {}), { text: 'No runs yet.' });
 });
 
+test('show_last_run: 0 new cards and deferred > 0 — status card shows its own breakdown', async () => {
+  const s = setup();
+  const deferredLine = 'Deferred: 3 (LinkedIn description cap: 2 · fetch cap: 1)';
+  const statusCard = await s.raw.createCard({ idList: RUNS_LIST, name: 'latest', desc: statusDesc('2026-11-11T00:00:00.000Z', deferredLine), pos: 'top' });
+  const result = await HANDLERS['show_last_run']!(s.ctx, {});
+  assert.equal(result.text, `Last run: latest\n${statusCard.shortUrl}\n${deferredLine}`);
+  assert.deepEqual(result.links, [statusCard.shortUrl]);
+});
+
+test('show_last_run: no deferred line when status card has none', async () => {
+  const s = setup();
+  const statusCard = await s.raw.createCard({ idList: RUNS_LIST, name: 'latest', desc: statusDesc('2026-11-11T00:00:00.000Z'), pos: 'top' });
+  const result = await HANDLERS['show_last_run']!(s.ctx, {});
+  assert.equal(result.text, `Last run: latest\n${statusCard.shortUrl}`);
+});
+
 test('start_run: the copy for each start result', async () => {
   const cases: [RunStarter, string, number][] = [
     [{ isRunning: async () => false, start: async () => {} }, 'Run started. Its status card will appear on top of System › Runs.', 1],
@@ -68,13 +89,19 @@ test('start_run: the copy for each start result', async () => {
   }
 });
 
-test('helpText: one line per registered action in catalogue order, then yes/no', () => {
-  const registered = CATALOGUE.filter((c) => HANDLERS[c.id]);
-  const lines = helpText('/jobs').split('\n');
-  // intro + 4 examples + blank line + "Shortcuts:" header + n commands + yes/no = 8 + n
-  assert.equal(lines.length, 8 + registered.length);
-  assert.equal(lines[0], 'Ask me anything about this job in plain words, for example:');
-  assert.equal(lines[6], 'Shortcuts:');
-  registered.forEach((c, i) => assert.equal(lines[7 + i], `/jobs ${c.usage} — ${c.about}`));
-  assert.match(lines.at(-1)!, /^\/jobs yes \/ \/jobs no — /);
+test('helpText: grouped by section with example sentences; no shortcuts list, no yes/no', () => {
+  const text = helpText('/jobs');
+  assert.match(text, /^Keep the board current:/m);
+  assert.match(text, /^- \/jobs search again — /m);
+  assert.match(text, /^- \/jobs refresh — /m);
+  assert.match(text, /^- \/jobs is this still open\? — /m);
+  assert.match(text, /^- \/jobs what did the last run find\? — /m);
+  assert.match(text, /^Understand and fix the search:/m);
+  assert.match(text, /^- \/jobs why didn't I get https:\/\/…\? — /m);
+  assert.match(text, /^- \/jobs refilter — /m);
+  assert.match(text, /^Anything else:/m);
+  // No yes/no line.
+  assert.doesNotMatch(text, /yes \/ .*no/);
+  // No shortcuts list.
+  assert.doesNotMatch(text, /^Shortcuts:/m);
 });

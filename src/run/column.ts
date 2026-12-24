@@ -4,7 +4,7 @@ import { createJobCard, createLabelResolver, archiveCards } from '../trello/writ
 import type { ScoredJob } from '../trello/writer.ts';
 import { jobLabels, isRunColumnName, RUN_SUMMARY_PREFIX, DESC_LIMIT } from '../trello/cards.ts';
 import { isGuardError } from '../trello/scoped.ts';
-import { dropLines } from './status.ts';
+import { dropLines, deferredByLine } from './status.ts';
 import { readingText } from '../compile/reading.ts';
 import type { RunStats } from './stats.ts';
 
@@ -22,17 +22,13 @@ export function summaryTitle(s: RunStats): string {
  *  written after the column, once the run's counts are final. Pass `redact` (e.g. `runLog.redact`) to scrub secrets
  *  from drop examples and reading text before the description is written to Trello. */
 export function summaryDesc(s: RunStats, redact: (t: string) => string = (t) => t): string {
-  const deferredByParts: string[] = [];
-  if (s.deferredBy.linkedin_cap > 0) deferredByParts.push(`LinkedIn description cap: ${s.deferredBy.linkedin_cap}`);
-  if (s.deferredBy.fetch_cap > 0) deferredByParts.push(`fetch cap: ${s.deferredBy.fetch_cap}`);
-  if (s.deferredBy.time > 0) deferredByParts.push(`out of time: ${s.deferredBy.time}`);
-  if (s.deferredBy.scoring_cap > 0) deferredByParts.push(`scoring cap: ${s.deferredBy.scoring_cap}`);
+  const byParts = deferredByLine(s.deferredBy);
   const lines = [
     `**Scanned:** ${s.scanned}`,
     `**New:** ${s.scored}`,
     `**Filtered:** ${filtered(s)}`,
     `**Deferred:** ${deferred(s)} (picked up by the next run)`,
-    ...(deferredByParts.length > 0 ? [deferredByParts.join(' · ')] : []),
+    ...(byParts ? [byParts] : []),
   ];
   const drops = dropLines(s);
   if (drops.length) lines.push('', '**Dropped jobs**', ...drops);

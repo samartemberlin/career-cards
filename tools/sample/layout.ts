@@ -97,7 +97,7 @@ const range = (from: number, to: number): number[] => Array.from({ length: to - 
 
 const yaml = (body: string, note = ''): string => `${note ? `${note}\n\n` : ''}\`\`\`yaml\n${body}\`\`\``;
 
-// The active profile's list also holds a Feedback card (the bot posts there) and a note card the reader ignores.
+// Old boards still have a Feedback card here; we keep it so old-board fixtures still pass. Reader ignores it.
 const profiles: BoardLayout = {
   labels: [],
   lists: [

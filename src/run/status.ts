@@ -6,6 +6,16 @@ import type { RunState, RunTrigger, RunStats } from './stats.ts';
 
 export const RUNS_LIST = 'Runs';
 
+/** `"LinkedIn description cap: 2 · fetch cap: 1"`, or null when nothing was deferred. Shared by column.ts and handlers.ts. */
+export function deferredByLine(deferredBy: RunStats['deferredBy']): string | null {
+  const parts: string[] = [];
+  if (deferredBy.linkedin_cap > 0) parts.push(`LinkedIn description cap: ${deferredBy.linkedin_cap}`);
+  if (deferredBy.fetch_cap > 0) parts.push(`fetch cap: ${deferredBy.fetch_cap}`);
+  if (deferredBy.time > 0) parts.push(`out of time: ${deferredBy.time}`);
+  if (deferredBy.scoring_cap > 0) parts.push(`scoring cap: ${deferredBy.scoring_cap}`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 export type StatusView = {
   state: RunState;
   /** Pre-computed run column name, e.g. "Nov 10 · 01:00". */
@@ -113,6 +123,10 @@ function buildCountLines(v: StatusView): string[] {
   if (s.aborted) scoredLine += ` · aborted: ${abortText(s.aborted)}`;
   lines.push(scoredLine);
   if (s.shadow.jobs) lines.push(`Shadow penalties (not applied): ${s.shadow.jobs} jobs · ${s.shadow.points} points`);
+
+  const totalDeferred = s.deferred + s.left + s.jd.deferred;
+  const byParts = deferredByLine(s.deferredBy);
+  if (totalDeferred > 0 && byParts) lines.push(`Deferred: ${totalDeferred} (${byParts})`);
 
   lines.push(`Cards: ${s.cards.created} created · ${s.cards.failed} failed`);
   if (s.refresh !== null) {

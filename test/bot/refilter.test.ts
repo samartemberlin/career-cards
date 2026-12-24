@@ -81,7 +81,7 @@ async function setup(o: {
     starter: o.starter ?? { isRunning: async () => false, start: async () => {} },
     net: { fetchJd: async () => null, checkOpen: async () => ({ verdict: 'open' as const, reason: 'live' }) },
     log: () => {}, env: fakeLlmEnv, call: { fetchImpl: llm.fetchImpl, retries: 0 },
-    signal: new AbortController().signal, comments: [], researchCap: async () => null,
+    signal: new AbortController().signal, comments: [],
   });
   const run = (o2: Parameters<typeof ctx>[0] = {}) => refilterColumn(ctx(o2), {});
   const inList = async (c: { id: string }) => (await raw.card(c.id)).idList;
@@ -171,7 +171,6 @@ test('filter-failing card is moved to Irrelevant with comment, comment posted be
   const s = await setup();
   const r = await s.run();
   // munich fails BERLIN_ONLY filter; berlin passes
-  assert.equal(r.proposal, undefined, 'no proposal: acts immediately');
   assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich in Irrelevant');
   assert.equal(await s.inList(s.berlin), s.column.id, 'berlin stays in run column');
   assert.equal(await s.inList(s.summary), s.column.id, 'summary stays');
