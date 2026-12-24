@@ -157,6 +157,8 @@ export interface TrelloApi {
   cardListActions(cardId: string): Promise<TListChangeAction[]>;
   /** GET /boards/{id}/actions?filter=commentCard&since=...&limit=1000 — newest first */
   boardComments(boardId: string, o: { since: string }): Promise<TComment[]>;
+  /** GET /boards/{id}/actions?filter=updateCard:desc&since=...&limit=50 — newest first */
+  boardDescActions(boardId: string, o: { since: string }): Promise<Array<{ card: string; at: string }>>;
   /** PUT /boards/{id}/members/{memberId}?type=normal — adds the member as a normal member */
   addBoardMember(boardId: string, memberId: string): Promise<void>;
   /** POST /webhooks — idModel, callbackURL, description in the JSON body.
@@ -176,7 +178,7 @@ export type BotApi = Pick<
   TrelloApi,
   | 'me' | 'board' | 'boardMembers' | 'lists' | 'list' | 'cards' | 'allCards' | 'listCards' | 'card' | 'checklist' | 'labels'
   | 'createLabel' | 'createList' | 'createCard' | 'comment' | 'attachText'
-  | 'cardComments' | 'boardComments'
+  | 'cardComments' | 'boardComments' | 'boardDescActions'
 > & {
   archiveCard(cardId: string): Promise<TCard>;
   moveCard(cardId: string, listId: string): Promise<TCard>;

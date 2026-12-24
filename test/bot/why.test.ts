@@ -111,7 +111,8 @@ test('why: rejected by a compiled title rule → the rule in plain words, its id
   const jd: FetchJdResult = { jd: 'Join our team.', meta: { title: 'Senior Software Engineer', company: 'Acme' } };
   const { ctx, llm } = setup(async () => jd);
   const result = await explainFilter(ctx, { link: url });
-  assert.equal(result.text, 'Rejected: title contains excluded word (`TITLE_EXCLUDED`): "Senior"');
+  assert.equal(result.text, 'Rejected: title contains excluded word (`TITLE_EXCLUDED`): "Senior" — edit "Role names I\'d take" [link 1] to change this.');
+  assert.deepEqual(result.links, ['https://trello.com/c/roles']);
   assert.equal(result.uncounted, undefined, 'the compile call counts');
   assert.equal(llm.requests.length, 1);
 });
@@ -120,15 +121,18 @@ test('why: a place the cards do not keep → PLACE_NOT_KEPT with the location', 
   const jd: FetchJdResult = { jd: 'Run events.', meta: { title: 'Event Manager', location: 'Zürich, Switzerland' } };
   const { ctx } = setup(async () => jd);
   const result = await explainFilter(ctx, { link: 'https://8.8.8.8/event-manager/9' });
-  assert.equal(result.text, 'Rejected: location not in your places (`PLACE_NOT_KEPT`): "Zürich, Switzerland"');
+  assert.equal(result.text, 'Rejected: location not in your places (`PLACE_NOT_KEPT`): "Zürich, Switzerland" — edit "Where & how I work" [link 1] to change this.');
+  assert.deepEqual(result.links, ['https://trello.com/c/where']);
 });
 
 test('why: a model problem in the reply is a warning, not a show-stopper', async () => {
   const jd: FetchJdResult = { jd: 'Run events.', meta: { title: 'Event Manager' } };
   const { ctx } = setup(async () => jd, () => ({ ...COMPILED, problems: [{ card: 'Default › My dream job', reason: 'says nothing usable' }] }));
   const result = await explainFilter(ctx, { link: 'https://8.8.8.8/event-manager/10' });
+  // Model problems must not turn into a "can't read profiles" error; the filter runs regardless.
   assert.ok(!result.text.startsWith("I couldn't read your Profiles cards"), `should not stop on model problem: ${result.text}`);
-  assert.ok(result.text.startsWith('No filter rejects it'), `expected filter to run normally: ${result.text}`);
+  // Filter passes (Event Manager with no location is accepted); sources check may note 8.8.8.8 not in Sources.
+  assert.ok(result.text.startsWith('No filter rejects it') || result.text.includes('not in your Sources'), `expected filter to run normally: ${result.text}`);
 });
 
 test('why: counted in the model cap class; a reply before the compile is uncounted', async () => {
@@ -139,11 +143,14 @@ test('why: counted in the model cap class; a reply before the compile is uncount
   assert.equal(llm.requests.length, 0);
 });
 
-test('why: passes → would be scored', async () => {
+test('why: passes all filters, site in sources → would be scored', async () => {
+  // Add 8.8.8.8 (public IP, no DNS) to Sources so the full "No filter rejects it" path runs.
+  const cfgWithSource = { ...cfg, sources: { add: [{ name: 'EventCo', careers_url: 'https://8.8.8.8/jobs', rss: null }], drop: [] } };
   const url = 'https://8.8.8.8/event-manager/1';
   const jd: FetchJdResult = { jd: 'Plan events across Europe.', meta: { title: 'Event Manager', company: 'EventCo', location: 'Berlin, Germany' } };
-  const { ctx } = setup(async () => jd);
-  const result = await explainFilter(ctx, { link: url });
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgWithSource };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: url });
   assert.ok(result.text.startsWith('No filter rejects it'), `unexpected text: ${result.text}`);
 });
 
@@ -190,10 +197,13 @@ test('why: no title in description → the can\'t-tell reply', async () => {
 // The host 8.8.8.8 is a public IP so assertPublicUrl passes without DNS. The path matches
 // the greenhouse key pattern, so jobKey returns greenhouse:acme:9999 (an ATS key).
 test('why: ATS-key URL whose fetchJd returns a title → passes the filter', async () => {
-  const url = 'https://8.8.8.8/greenhouse.io/acme/jobs/9999';
+  // Use a known greenhouse host so the site is in Sources.
+  const cfgWithSource = { ...cfg, sources: { add: [{ name: 'Acme', careers_url: 'https://boards.greenhouse.io/acme', rss: null }], drop: [] } };
+  const url = 'https://boards.greenhouse.io/acme/jobs/9999';
   const jd: FetchJdResult = { jd: 'Join our event team.', meta: { title: 'Event Manager', company: 'Acme Events', location: 'Berlin, Germany' } };
-  const { ctx } = setup(async () => jd);
-  const result = await explainFilter(ctx, { link: url });
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgWithSource };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: url });
   assert.ok(result.text.startsWith('No filter rejects it'), `unexpected text: ${result.text}`);
 });
 
@@ -211,4 +221,34 @@ test('why: compile unavailable (invalid model answer) → invalid reply, counted
   const result = await explainFilter(ctx, { link: 'https://8.8.8.8/event-manager/21' });
   assert.ok(result.text.startsWith("The model's reading of your cards didn't check out"), `unexpected text: ${result.text}`);
   assert.equal(result.uncounted, undefined, 'compile counts');
+});
+
+// --- Sources and search term checks (Task 7) ---
+
+test('why: site not in sources AND filter passes → "not in Sources" message', async () => {
+  // 8.8.8.8 is not in sources.add; Event Manager passes Berlin filter.
+  const jd: FetchJdResult = { jd: 'Plan events.', meta: { title: 'Event Manager', location: 'Berlin, Germany' } };
+  const { ctx } = setup(async () => jd);
+  const result = await explainFilter(ctx, { link: 'https://8.8.8.8/event-manager/30' });
+  assert.ok(result.text.includes('not in your Sources'), `unexpected text: ${result.text}`);
+  assert.equal(result.uncounted, true);
+});
+
+test('why: site in sources and title matches search term → "No filter rejects it"', async () => {
+  // Add 8.8.8.8 to sources; "Event Manager" in Berlin passes everything.
+  const cfgWithSource = { ...cfg, sources: { add: [{ name: 'Co', careers_url: 'https://8.8.8.8/jobs', rss: null }], drop: [] } };
+  const jd: FetchJdResult = { jd: 'Plan events.', meta: { title: 'Event Manager', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgWithSource };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: 'https://8.8.8.8/event-manager/5' });
+  assert.ok(result.text.startsWith('No filter rejects it'), `unexpected text: ${result.text}`);
+});
+
+test('why: LinkedIn disabled (by host, not path) → LinkedIn disabled message', async () => {
+  // The URL path contains "linkedin.com" but the host is different — must NOT trigger LinkedIn gate.
+  const jd: FetchJdResult = { jd: 'Plan events.', meta: { title: 'Event Manager', location: 'Berlin, Germany' } };
+  const { ctx } = setup(async () => jd);
+  const result = await explainFilter(ctx, { link: 'https://8.8.8.8/linkedin.com/jobs/123' });
+  // 8.8.8.8 is not a LinkedIn host; must not get the LinkedIn-disabled reply
+  assert.ok(!result.text.includes('LinkedIn'), `should not gate on linkedin in path: ${result.text}`);
 });

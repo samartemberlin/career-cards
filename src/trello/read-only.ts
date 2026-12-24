@@ -32,6 +32,7 @@ export function readOnlyClient(api: BotApi): BotApi {
     cardComments: (cardId, o) => api.cardComments(cardId, o),
     cardListActions: (cardId) => api.cardListActions(cardId),
     boardComments: (boardId, o) => api.boardComments(boardId, o),
+    boardDescActions: (boardId, o) => api.boardDescActions(boardId, o),
     action: (id) => api.action(id),
 
     // Writes — async so the guard fires as a rejected Promise, not a synchronous throw

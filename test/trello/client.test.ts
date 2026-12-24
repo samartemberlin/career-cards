@@ -418,7 +418,7 @@ test('moveCard: PUT /cards/{id} body contains idList, response is TCard', async 
 test('the client has no method that edits a card: cards are only created, archived, commented on or given attachments', () => {
   const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: async () => okJson({}) });
   assert.deepEqual(Object.keys(client).sort(), [
-    'action', 'addBoardMember', 'addCheckItem', 'allCards', 'attachText', 'board', 'boardComments', 'boardMembers', 'card',
+    'action', 'addBoardMember', 'addCheckItem', 'allCards', 'attachText', 'board', 'boardComments', 'boardDescActions', 'boardMembers', 'card',
     'cardComments', 'cards', 'checklist', 'comment',
     'createBoard', 'createCard', 'createChecklist', 'createLabel', 'createList', 'createWebhook', 'deleteWebhook', 'labels', 'list',
     'cardListActions', 'listCards', 'lists', 'me', 'member', 'moveCard', 'myOrganizations', 'organizationMembers', 'setCardClosed', 'setListClosed', 'tokenWebhooks',

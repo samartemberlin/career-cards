@@ -49,7 +49,7 @@ test('scopeUserBoards exposes no unarchive, checklist or list-close method', () 
     assert.equal(m in api, false, `${m} must not be on BotApi`);
   }
   assert.deepEqual(Object.keys(api).sort(), [
-    'action', 'allCards', 'archiveCard', 'attachText', 'board', 'boardComments', 'boardMembers', 'card',
+    'action', 'allCards', 'archiveCard', 'attachText', 'board', 'boardComments', 'boardDescActions', 'boardMembers', 'card',
     'cardComments', 'cardListActions',
     'cards', 'checklist', 'comment', 'createCard', 'createLabel', 'createList', 'labels', 'list', 'listCards', 'lists', 'me', 'moveCard',
   ]);

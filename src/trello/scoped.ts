@@ -226,6 +226,7 @@ export function scopeClient(api: TrelloApi, scope: Scope): TrelloApi {
     },
 
     boardComments: async (boardId, o) => { assertBoard(boardId); return api.boardComments(boardId, o); },
+    boardDescActions: async (boardId, o) => { assertBoard(boardId); return api.boardDescActions(boardId, o); },
 
     addBoardMember: async (boardId, memberId) => { assertBoard(boardId); return api.addBoardMember(boardId, memberId); },
 
@@ -279,6 +280,7 @@ export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
     cardComments: (cardId, o) => inner.cardComments(cardId, o),
     cardListActions: (cardId) => inner.cardListActions(cardId),
     boardComments: (boardId, o) => inner.boardComments(boardId, o),
+    boardDescActions: (boardId, o) => inner.boardDescActions(boardId, o),
 
     action: (id) => inner.action(id),
   };

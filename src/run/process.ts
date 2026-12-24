@@ -19,14 +19,19 @@ import type { RunStats } from './stats.ts';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Applies `filter(job)` first; if null and the job has an ISO deadline before `today`, returns EXPIRED. */
-export function describedRejection(job: Job, filter: (job: Job) => string | null, today: string): string | null {
-  const reason = filter(job);
-  if (reason !== null) return reason;
+/** Returns `EXPIRED: "deadline <date>"` when the job's deadline is an ISO date before `today`; else null. */
+export function expiredReason(job: Pick<Job, 'deadline'>, today: string): string | null {
   if (job.deadline && ISO_DATE.test(job.deadline) && job.deadline < today) {
     return `EXPIRED: "deadline ${job.deadline}"`;
   }
   return null;
+}
+
+/** Applies `filter(job)` first; if null and the job has an ISO deadline before `today`, returns EXPIRED. */
+export function describedRejection(job: Job, filter: (job: Job) => string | null, today: string): string | null {
+  const reason = filter(job);
+  if (reason !== null) return reason;
+  return expiredReason(job, today);
 }
 
 export function isoDateIn(d: Date, timeZone: string): string {
@@ -162,11 +167,9 @@ export async function processJobs(
     let why: string | null;
     if (t.reason !== null) {
       why = t.reason;
-    } else if (full.deadline && ISO_DATE.test(full.deadline) && full.deadline < today) {
-      why = `EXPIRED: "deadline ${full.deadline}"`;
     } else {
-      why = null;
-      if (t.profile) traceOf.set(full.key, { profile: t.profile, passed: t.passed });
+      why = expiredReason(full, today);
+      if (!why && t.profile) traceOf.set(full.key, { profile: t.profile, passed: t.passed });
     }
     if (why) { reject(full, why); stats.rejectedPost++; } else ready.push(full);
   }

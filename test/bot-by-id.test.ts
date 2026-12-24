@@ -72,7 +72,7 @@ function makeApi(actionFn: (id: string) => Promise<unknown>): { api: BotApi; wri
     me: async () => BOT,
     board: noopRead, boardMembers: noopRead, lists: noopRead, list: noopRead,
     cards: noopRead, allCards: noopRead, listCards: noopRead, card: noopRead, checklist: noopRead, labels: noopRead,
-    cardComments: noopRead, cardListActions: noopRead, boardComments: noopRead,
+    cardComments: noopRead, cardListActions: noopRead, boardComments: noopRead, boardDescActions: noopRead,
     createLabel: recordWrite('createLabel'), createList: recordWrite('createList'),
     comment: recordWrite('comment'), createCard: recordWrite('createCard'),
     archiveCard: recordWrite('archiveCard'), attachText: recordWrite('attachText'),

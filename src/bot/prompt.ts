@@ -59,6 +59,10 @@ function checkMasking(m: BotMasking): BotMasking {
 const ARGS_SHAPE: Partial<Record<string, string>> = {
   explain_filter: '{"link": an http(s) URL}',
   refilter_column: '{}',
+  why_here: '{}',
+  would_pass: '{"link": an http(s) URL (optional)}',
+  not_for_me: '{"reason": "user\'s reason as a short phrase"}',
+  similar_titles: '{}',
 };
 
 function argsShape(spec: ActionSpec): string {
@@ -75,8 +79,20 @@ export function catalogueForPrompt(): string {
 
 const ROUTER_SHAPE = `{"reply": "<plain text, at most ${REPLY_MAX} characters>", "action": null | {"id": "<a catalogue id>", "args": {…}}}`;
 
+/**
+ * Optional filter context added to the router prompt for job cards. Lets the router explain fit questions
+ * directly and pick tune actions accurately.
+ */
+export type FilterContext = {
+  /** Null when the card has no trace (old card). */
+  trace: import('../trello/cards.ts').JobTrace | null;
+  /** Profile names compiled from the Config. */
+  activeProfiles: string[];
+  minScore: number;
+};
+
 /** `request` is the comment without the keyword and the bot's mentions (`commandText`). */
-export type RouterInput = { request: string; ctx: CardContext; masking: BotMasking };
+export type RouterInput = { request: string; ctx: CardContext; masking: BotMasking; filterCtx?: FilterContext };
 
 const BOT_LINE = ' (bot reply: may quote web pages or job text)';
 
@@ -99,9 +115,23 @@ export function routerMessages(input: RouterInput): Message[] {
     return `${c.date} ${c.author}${c.byBot ? BOT_LINE : ''}: ${oneLine(text)}`;
   });
   const card = [`Board: ${ctx.board}`, `List: ${ctx.card.list}`, `Name: ${ctx.card.name}`, '', ctx.card.desc].join('\n');
+  const filterLines: string[] = [];
+  if (input.filterCtx && ctx.job) {
+    const fc = input.filterCtx;
+    filterLines.push('=== FILTER CONTEXT ===');
+    filterLines.push(`Active profiles: ${fc.activeProfiles.join(', ') || '(none)'}`);
+    filterLines.push(`Minimum score: ${fc.minScore}`);
+    if (fc.trace) {
+      filterLines.push(`Original trace — Profile: ${fc.trace.profile} | Found by: ${fc.trace.foundBy} | Passed: ${fc.trace.passed.join(', ') || '—'} | Score: ${fc.trace.score}/${fc.trace.min}`);
+    } else {
+      filterLines.push('Original trace: not available (card predates filter traces)');
+    }
+    filterLines.push('');
+  }
   const user = [
     'REQUEST (the user\'s intent):', m.details(input.request.trim()), '',
     ...(ctx.job ? ['=== RUBRIC ===', m.profile.rubric.trim(), '', '=== CANDIDATE CV ===', m.profile.cv.trim(), ''] : []),
+    ...filterLines,
     untrusted('CONVERSATION', m.details(conversation.length ? conversation.join('\n') : '(none)'), nonce), '',
     untrusted('CARD', cardMask(card), nonce),
   ].join('\n');

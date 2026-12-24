@@ -9,6 +9,7 @@ import { isGuardError } from '../trello/scoped.ts';
 import type { Settings, UserConfig } from '../config/schema.ts';
 import { explainFilter } from './why.ts';
 import { refilterColumn } from './refilter.ts';
+import { whyHere, wouldPass, notForMe, similarTitles } from './tune.ts';
 import { parseJobKey, parseJobLink, isRunColumnName, normalizeListName } from '../trello/cards.ts';
 import { ensureJobLists } from '../trello/job-lists.ts';
 import { refreshBoard, closedDateLabel } from '../run/refresh.ts';
@@ -153,6 +154,10 @@ export const HANDLERS: Partial<Record<string, Handler>> = {
   start_run: runNow,
   explain_filter: explainFilter as Handler,
   refilter_column: refilterColumn,
+  why_here: (ctx) => whyHere(ctx),
+  would_pass: (ctx, args) => wouldPass(ctx, args as { link?: string }),
+  not_for_me: (ctx, args) => notForMe(ctx, args as { reason: string }),
+  similar_titles: (ctx) => similarTitles(ctx),
 };
 
 export function helpText(keyword: string): string {
@@ -170,7 +175,11 @@ export function helpText(keyword: string): string {
     {
       heading: 'Understand and fix the search:',
       lines: [
+        `- ${keyword} why do I see this card? — which profile it matched, the filters it passed, its score, and what to change if you don't want jobs like it`,
+        `- ${keyword} not for me, too senior — tells you which Config card to change and what to write`,
+        `- ${keyword} would this card stay if I refilter? — checks it against your Config as it is now; changes nothing`,
         `- ${keyword} why didn't I get https://…? — whether we search that site, which filter dropped the job, and what to change`,
+        `- ${keyword} what other titles should I search? — job titles close to yours, to add to Role names I'd take`,
         `- ${keyword} refilter — applies your current Config to all run columns and To apply`,
       ],
     },

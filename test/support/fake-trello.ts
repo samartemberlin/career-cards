@@ -31,6 +31,7 @@ export class FakeTrello {
   private _attachments = new Map<string, string[]>();         // cardId → names
   private _listChanges = new Map<string, ListChangeEntry[]>(); // cardId → list-move actions
   private _actionIndex = new Map<string, { cardId: string; boardId: string; entry: CommentEntry }>();
+  private _descChanges = new Map<string, { date: string; cardName: string }[]>(); // boardId → desc-change entries
   private _now: Date = new Date('2026-01-01T00:00:00.000Z');
 
   // ── id / position generators ──────────────────────────────────────────────
@@ -544,10 +545,21 @@ export class FakeTrello {
     if ((m = /^\/organizations\/([^/]+)\/members$/.exec(path))) {
       return ok(this._orgMembers.get(m[1]!) ?? []);
     }
-    // /boards/{id}/actions?filter=commentCard
+    // /boards/{id}/actions?filter=commentCard or filter=updateCard:desc
     if ((m = /^\/boards\/([^/]+)\/actions$/.exec(path))) {
-      if (u.searchParams.get('filter') !== 'commentCard') return notFound();
       const boardId = m[1]!;
+      if (u.searchParams.get('filter') === 'updateCard:desc') {
+        const since = u.searchParams.get('since') ?? undefined;
+        const all = [...(this._descChanges.get(boardId) ?? [])];
+        const filtered = since ? all.filter((e) => e.date > since) : all;
+        filtered.sort((a, b) => b.date.localeCompare(a.date));
+        const limit = parseInt(u.searchParams.get('limit') ?? '50', 10);
+        return ok(filtered.slice(0, limit).map((e) => ({
+          date: e.date,
+          data: { card: { name: e.cardName } },
+        })));
+      }
+      if (u.searchParams.get('filter') !== 'commentCard') return notFound();
       const since = u.searchParams.get('since') ?? undefined;
       const cardIds = this._boardCardIds.get(boardId) ?? [];
       const all: (CommentEntry & { cardId: string })[] = [];
@@ -784,6 +796,13 @@ export class FakeTrello {
   /** Move the fake's clock to d. POST /actions/comments will record this date. */
   setNow(d: Date): void {
     this._now = d;
+  }
+
+  /** Record a description-change action on a board, so boardDescActions returns it. */
+  addDescChange(boardId: string, cardName: string, date: string): void {
+    const list = this._descChanges.get(boardId) ?? [];
+    list.push({ date, cardName });
+    this._descChanges.set(boardId, list);
   }
 
   attachmentsOn(cardId: string): string[] {
