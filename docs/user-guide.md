@@ -1,7 +1,5 @@
 # User guide
 
-> Describes the bot after [bot-actions](roadmap/pending/bot-actions.md) is built. Not all of it works yet.
-
 Every night the bot searches for jobs that fit what you wrote on your **Config** board and adds them to your **Jobs**
 board as cards, best first, each with a short summary. You sort them. When the results look wrong, you ask the bot why,
 fix your Config, and re-apply it.

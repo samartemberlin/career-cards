@@ -160,3 +160,13 @@ source lists them again next run (each scan starts with an empty history), so so
 - How refilter marks its moves (a marker comment plus Trello's action history works, as in #106).
 - Reply wording; how much filter and rubric context fits a model call.
 - The refresh share of the nightly budget.
+
+## Result
+
+Built in nine PRs on branch `bot-actions` (#108–#115 plus this docs PR).
+
+**Built as designed:** filter trace on new cards (head lines); `why-here`, `would-pass`, `not-for-me`, `similar-titles`, `explain_filter` (`why <link>`); `refresh`/`check` (liveness); `run`, `last`, `refilter`; router dispatches plain-word requests; `help` shows example sentences; below-minimum jobs become cards directly in Irrelevant; refilter returns them when they pass again; reply marker hidden with ZWNJ link (#112).
+
+**Dropped from design:** `cv`, `needs`, `company`, `feedback` application commands; `yes`/`no` confirmation step. `check` is liveness only (no score report on the card). Side-effect actions run only when the user's words are an instruction, not a question.
+
+**Edge case added:** when the marker comment fails twice on an Irrelevant card, the card stays visible and a warning names it; `refilter` cannot restore it.

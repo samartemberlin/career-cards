@@ -8,7 +8,6 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 - Users configure everything on Trello cards. No commits, no deploys after setup.
 - One user's data, tokens and quota never pass through another user's worker or account.
 - Trello free plan: 5,000 open cards per board, 250 automation runs a month, 100 API requests per 10 s.
-- Old jobs are never rescored.
 
 ## User stories
 
@@ -36,11 +35,10 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 | Trello client (paced, with backoff and allCards paging) | [api.ts](../src/trello/api.ts), [client.ts](../src/trello/client.ts); [key loading](../src/trello/job-index.ts) built; scope guard built; private-board check built ([private.ts](../src/trello/private.ts)) |
 | Nightly run: run column, status card, `--dry-run` | [run-once.ts](../src/run/run-once.ts), CLI [run.ts](../src/run.ts) |
 | `/bot` catalogue and static commands | [catalogue.ts](../src/bot/catalogue.ts) |
-| Webhook service, gate, caps, `yes`/`no`, `check`/`why`/`last`/`run`, reply checks | [serve.ts](../src/serve.ts), [app.ts](../src/serve/app.ts), [gate.ts](../src/serve/gate.ts), [caps.ts](../src/bot/caps.ts), [confirm.ts](../src/bot/confirm.ts), [dispatch.ts](../src/bot/dispatch.ts), [handlers.ts](../src/bot/handlers.ts), [reply.ts](../src/bot/reply.ts), [safe-fetch.ts](../src/net/safe-fetch.ts) |
+| Webhook service, gate, caps, `check`/`why`/`last`/`run`/`refresh`/`refilter` and router actions, reply checks | [serve.ts](../src/serve.ts), [app.ts](../src/serve/app.ts), [gate.ts](../src/serve/gate.ts), [caps.ts](../src/bot/caps.ts), [dispatch.ts](../src/bot/dispatch.ts), [handlers.ts](../src/bot/handlers.ts), [reply.ts](../src/bot/reply.ts), [safe-fetch.ts](../src/net/safe-fetch.ts) |
 | Template repo, relay, onboarding tool | [template/](../template/), [relay/](../relay/), [onboard.ts](../tools/onboard.ts) ([plan](../tools/onboard/plan.ts), [apply](../tools/onboard/apply.ts)) |
 | Migration from samjobs | planned (PR 6) |
-| Router, `needs`, `check`, `fit`, `cv`, `feedback` | [router.ts](../src/bot/router.ts), [stages/](../src/bot/stages/), [feedback.ts](../src/bot/feedback.ts) |
-| Research: `company` | [company.ts](../src/bot/stages/company.ts), [researcher.ts](../src/bot/stages/researcher.ts) |
+| Router: `why-here`, `would-pass`, `not-for-me`, `similar-titles`, `explain_filter`; plain-word questions; `help` shows example sentences | [router.ts](../src/bot/router.ts), [tune.ts](../src/bot/tune.ts), [why.ts](../src/bot/why.ts), [stages/](../src/bot/stages/) |
 | `refilter`: applies the current Profiles board + min score to every open run column and To apply; moves non-matching cards to Irrelevant and restores its own moves when they pass again | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
 
 ## Key scenarios
