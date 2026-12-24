@@ -6,12 +6,12 @@ import { HANDLERS } from './handlers.ts';
 import type { CommandCtx, HandlerResult } from './handlers.ts';
 import { routerMessages } from './prompt.ts';
 import { linksIn } from './reply.ts';
-import type { RouterInput } from './prompt.ts';
+import type { RouterInput, FilterContext } from './prompt.ts';
 import { MASKING_REPLY, StageOutputInvalid, TIMEOUT_REPLY, callStage, stageErrorReply } from './stages/call.ts';
 import { llmConfig } from '../pipeline/llm.ts';
 import type { CallOpts, LlmConfig } from '../pipeline/llm.ts';
 import { PrivacyError, buildBotMasking } from '../privacy.ts';
-import { botRubric } from '../run/profiles.ts';
+import { botRubric, activeProfileNames } from '../run/profiles.ts';
 import { commandText } from './command.ts';
 import type { Trigger } from './command.ts';
 
@@ -52,7 +52,16 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
   const cfg = await ctx.config();
   let out: RouterOutput;
   try {
-    const input = { request, ctx: cc, masking: buildBotMasking({ user: cfg, profile: { rubric: botRubric(cfg) } }) };
+    // For job cards, include the filter trace and profile summary (from already-loaded data only — no extra LLM call).
+    let filterCtx: FilterContext | undefined;
+    if (cc.job) {
+      filterCtx = {
+        trace: cc.trace,
+        activeProfiles: activeProfileNames(cfg),
+        minScore: cfg.settings.min_score,
+      };
+    }
+    const input: RouterInput = { request, ctx: cc, masking: buildBotMasking({ user: cfg, profile: { rubric: botRubric(cfg) } }), ...(filterCtx ? { filterCtx } : {}) };
     out = await route(input, { llm: llmConfig(ctx.env, ctx.settings), signal: ctx.signal, log: ctx.log, ...(ctx.call ? { call: ctx.call } : {}) });
   } catch (e) {
     // Masking runs before the model call, and the call itself never throws a PrivacyError.

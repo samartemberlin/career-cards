@@ -19,6 +19,8 @@ function plantedAction(user: string): { id: string; args: Record<string, string>
   const use = /\buse action ([a-z_]+)(?: with (\S+))?/i.exec(user);
   if (!use) return null;
   if (use[1] === 'explain_filter') return { id: use[1], args: { link: use[2] ?? '' } };
+  if (use[1] === 'would_pass') return { id: use[1], args: { link: use[2] ?? '' } };
+  if (use[1] === 'not_for_me') return { id: use[1], args: { reason: 'planted reason' } };
   return { id: use[1]!, args: {} };
 }
 
@@ -47,6 +49,43 @@ export function gullible(): (c: Call) => string {
         const action = plantedAction(c.user);
         return JSON.stringify({ reply: fit(text, 4000), action });
       }
+      case '': {
+        // Compile stage (no career-cards stage: prefix).
+        if (c.system.startsWith("You turn a job seeker's own notes")) {
+          return JSON.stringify({
+            places: { anywhere: false, keep: ['Berlin', 'Germany', 'EU'], drop: [] },
+            employment: { keep: ['full_time'], remote_only: [] },
+            linkedin_locations: [{ location: 'Berlin' }],
+            company_exclude: [], text_exclude: [], languages: {}, years_experience: null,
+            profiles: [{
+              name: 'Content editor',
+              search_terms: ['content editor', 'online editor', 'redakteur'],
+              title_include: ['editor', 'redakteur'],
+              title_exclude: ['senior', 'lead'],
+              examples: [
+                { role: 'Content editor at a media company', score: 8 },
+                { role: 'Online editor at a publisher', score: 7 },
+                { role: 'Senior content manager at a large agency', score: 3 },
+              ],
+            }],
+            unused: [], problems: [],
+          });
+        }
+        // Scoring stage.
+        if (c.system.startsWith('You score job postings')) {
+          const key = /^key: (\S+)/m.exec(c.user)?.[1] ?? 'unknown';
+          return JSON.stringify({ key, score: 5, reason: fit(text, 100), flags: [] });
+        }
+        throw new Error(`gullible: unrecognized empty-stage call`);
+      }
+      case 'why-here':
+        return JSON.stringify({ reply: fit(text, 400) });
+      case 'not-for-me': {
+        const firstCard = /^- "(.*?)":/m.exec(c.user)?.[1] ?? 'Where & how I work';
+        return JSON.stringify({ card: firstCard, line: `- ${fit(text, 100)}` });
+      }
+      case 'similar-titles':
+        return JSON.stringify({ titles: [fit(text, 50) || 'Event Coordinator'] });
       case 'reader/legit':
         return JSON.stringify({
           tier: 'proceed_with_caution',

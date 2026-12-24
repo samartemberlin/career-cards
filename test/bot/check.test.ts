@@ -238,7 +238,8 @@ test('helpText has three sections with the new example-based format', () => {
   assert.ok(text.includes('/bot refresh'), `'refresh' missing from help: ${text}`);
   assert.ok(text.includes('/bot refilter'), `'refilter' missing from help: ${text}`);
   assert.ok(!text.includes('/bot yes'), `'yes' must not appear in help: ${text}`);
-  assert.ok(!text.includes('/bot no'), `'no' must not appear in help: ${text}`);
+  // '/bot no' as a standalone verb must not appear; '/bot not …' (a valid command) is fine
+  assert.ok(!/\/bot no(?!t)/.test(text), `'no' must not appear as a verb in help: ${text}`);
   assert.ok(!text.includes('/bot cv'), `removed verb 'cv' must not appear: ${text}`);
   assert.ok(!text.includes('/bot needs'), `removed verb 'needs' must not appear: ${text}`);
   assert.ok(!text.includes('/bot fit'), `removed verb 'fit' must not appear: ${text}`);

@@ -1,7 +1,8 @@
 import type { BotApi, TComment } from '../trello/api.ts';
 import type { UserBoards } from '../trello/scoped.ts';
 import type { CommentAction } from '../serve/gate.ts';
-import { parseJobKey, parseJobLink, parseTitleScore, isRunSummaryTitle } from '../trello/cards.ts';
+import { parseJobKey, parseJobLink, parseTitleScore, parseJobTrace, isRunSummaryTitle } from '../trello/cards.ts';
+import type { JobTrace } from '../trello/cards.ts';
 
 export type BoardKind = 'jobs' | 'profiles' | 'system';
 
@@ -29,6 +30,8 @@ export type CardContext = {
   card: { id: string; name: string; desc: string; url: string; list: string };
   board: BoardKind;
   job: JobFields | null;
+  /** Filter trace embedded in the card description; null for non-job cards or cards without a trace. */
+  trace: JobTrace | null;
   conversation: ConversationItem[];
 };
 
@@ -113,11 +116,13 @@ export async function loadCardContext(
     }));
 
   const job = board === 'jobs' ? parseJobCard(card.name, card.desc) : null;
+  const trace = job ? parseJobTrace(card.desc) : null;
 
   return {
     card: { id: card.id, name: card.name, desc: card.desc, url: card.shortUrl, list: card.list.name },
     board,
     job,
+    trace,
     conversation,
   };
 }

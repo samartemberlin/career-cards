@@ -54,6 +54,24 @@ export const CATALOGUE: ActionSpec[] = [
     about: "moves cards that no longer pass your Config to Irrelevant, and back when they pass again.",
     covers: /\brefilter\b|\bfilter (the board |my jobs )?again\b|\bre-?apply (my )?(profile|config|filters)\b|\b(i )?changed my (profile|config)\b/i,
   },
+  simple('why_here', ['why-here'], 'reader', 'explains why this job card is on your board: profile, search, filters, score, and what to change.'),
+  {
+    id: 'would_pass', verbs: ['would-pass'], stage: 'reader', router: 'auto',
+    args: z.object({
+      link: z.string().url().refine((u) => /^https?:\/\//i.test(u), { message: 'only http(s) links' }).optional(),
+    }).strict(),
+    textArgs: (rest) => rest ? { link: rest } : {},
+    usage: 'would-pass [<link>]',
+    about: "checks if this job card (or a job at <link>) would pass your current filters and score; changes nothing.",
+  },
+  {
+    id: 'not_for_me', verbs: ['not-for-me'], stage: 'reader', router: 'auto',
+    args: z.object({ reason: z.string().min(1).max(500) }).strict(),
+    textArgs: (rest) => ({ reason: rest }),
+    usage: 'not-for-me <reason>',
+    about: "tells you which Config card to change and what to write; changes nothing.",
+  },
+  simple('similar_titles', ['similar-titles'], 'reader', 'suggests job titles close to yours to add to Role names I\'d take.'),
 ];
 
 const BUILTINS = new Map<string, 'help'>([['help', 'help']]);

@@ -82,6 +82,7 @@ function makeStub(opts: StubOpts = {}): { api: TrelloApi; log: CallLog } {
     cardComments: async (cardId, o) => { log.push({ method: 'cardComments', args: [cardId, o] }); return []; },
     cardListActions: async (cardId) => { log.push({ method: 'cardListActions', args: [cardId] }); return []; },
     boardComments: async (boardId, o) => { log.push({ method: 'boardComments', args: [boardId, o] }); return []; },
+    boardDescActions: async (boardId, o) => { log.push({ method: 'boardDescActions', args: [boardId, o] }); return []; },
     moveCard: async (cardId, listId) => { log.push({ method: 'moveCard', args: [cardId, listId] }); return { id: cardId, name: '', desc: '', idList: listId, idBoard: 'board1', closed: false, pos: 0, shortUrl: 'https://trello.com/c/sample001' }; },
     member: async (idOrUsername) => { log.push({ method: 'member', args: [idOrUsername] }); return { id: 'u1', username: idOrUsername }; },
     addBoardMember: async (boardId, memberId) => { log.push({ method: 'addBoardMember', args: [boardId, memberId] }); },
