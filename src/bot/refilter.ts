@@ -12,7 +12,7 @@ import type { TCard } from '../trello/api.ts';
 import { isRunColumnName, isRunSummaryTitle, normalizeListName } from '../trello/cards.ts';
 import { ensureJobLists } from '../trello/job-lists.ts';
 import {
-  moveMarker, moveBackMarker, movedToIrrelevantByBot, newestMoveMarker, parseMoveMarkerOrigin,
+  moveMarker, moveBackMarker, botPlacedInIrrelevant, movedToIrrelevantByBot, newestMoveMarker, parseMoveMarkerOrigin,
 } from '../trello/refilter-marker.ts';
 import { isGuardError } from '../trello/scoped.ts';
 import { parseJobCard } from './context.ts';
@@ -198,7 +198,7 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
       if (Date.now() >= planDeadline) { partialScan = true; break; }
       const comments = await ctx.api.cardComments(card.id, { pageSize: 1000 });
       const listChanges = await ctx.api.cardListActions(card.id);
-      if (!movedToIrrelevantByBot(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
+      if (!botPlacedInIrrelevant(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
       const marker = newestMoveMarker(comments, ctx.me.id);
       const originListId = marker ? parseMoveMarkerOrigin(marker.text) : null;
       if (!originListId) continue;
@@ -300,7 +300,7 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
       if (fresh.closed || fresh.idList !== irrelevantListId) continue; // archived or user moved since
       const comments = await ctx.api.cardComments(item.card.id, { pageSize: 1000 });
       const listChanges = await ctx.api.cardListActions(item.card.id);
-      if (!movedToIrrelevantByBot(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
+      if (!botPlacedInIrrelevant(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
       // Move first so a comment failure cannot leave the card stuck in Irrelevant.
       await ctx.api.moveCard(item.card.id, item.toListId);
       getList(item.toListId, item.toListName).back++;

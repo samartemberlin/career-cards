@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTrelloClient, TrelloError, WebhookExists, WEBHOOK_EXISTS_MSG } from '../../src/trello/client.ts';
 import type { FetchLike } from '../../src/trello/client.ts';
+import { TListChangeActionSchema } from '../../src/trello/api.ts';
+import { createdInIrrelevantByBot, moveMarker } from '../../src/trello/refilter-marker.ts';
 import { replayFetch } from '../support/replay.ts';
 import type { Recording } from '../../tools/sample/scrub.ts';
 
@@ -649,4 +651,42 @@ test('addBoardMember uses PUT with type=normal', async () => {
   assert.equal(init!.method, 'PUT');
   assert.ok(url.pathname.includes('/boards/b1/members/member1'), `unexpected path: ${url.pathname}`);
   assert.equal(url.searchParams.get('type'), 'normal', 'type must be in the query string');
+});
+
+// --- TListChangeActionSchema: real Trello createCard shape -----------------
+
+test('TListChangeActionSchema parses the real Trello createCard action shape and eligibility works', () => {
+  // Trello documented createCard action: type="createCard", data has board, list, card sub-objects.
+  const rawAction = {
+    id: 'aabbccddeeff001122334455',
+    idMemberCreator: 'fa4e0000000000000000b001',
+    date: '2026-11-17T02:00:00.000Z',
+    type: 'createCard',
+    data: {
+      board: { id: 'fa4e0000000000000000b000', name: 'Jobs' },
+      list:  { id: 'fa4e0000000000000000l001', name: 'Irrelevant' },
+      card:  { id: 'fa4e0000000000000000c001', name: '2 · Acme — Editor' },
+    },
+  };
+  const parsed = TListChangeActionSchema.safeParse(rawAction);
+  assert.ok(parsed.success, `parse failed: ${parsed.success ? '' : JSON.stringify(parsed.error)}`);
+  const action = parsed.data!;
+  assert.ok(action !== null, 'schema returned null for a valid createCard action');
+  assert.equal(action!.actionType, 'createCard');
+  assert.equal(action!.listAfterId, 'fa4e0000000000000000l001');
+  assert.equal(action!.listAfterName, 'Irrelevant');
+  assert.equal(action!.idMemberCreator, 'fa4e0000000000000000b001');
+
+  // Eligibility: a card created by the bot in Irrelevant with a marker comment and no later moves
+  // should be eligible for move-back.
+  const markerComment = {
+    id: 'cmt1', idMemberCreator: 'fa4e0000000000000000b001', username: 'samplebot',
+    date: '2026-11-17T02:00:00.000Z',
+    text: moveMarker('SCORE_BELOW_MIN: "2/10"', 'fa4e0000000000000000l000'),
+    cardId: 'fa4e0000000000000000c001', boardId: 'fa4e0000000000000000b000',
+  };
+  assert.ok(
+    createdInIrrelevantByBot([markerComment], [action!], 'fa4e0000000000000000b001', 'fa4e0000000000000000l001'),
+    'createdInIrrelevantByBot should return true for a card created by the bot in Irrelevant',
+  );
 });

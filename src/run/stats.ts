@@ -17,6 +17,10 @@ export type RunStats = {
   jd: { fetched: number; missing: number; deferred: number };
   facts: { done: number; errors: number; aborted: string | null; tokens: number; models: Record<string, number> };
   scored: number;
+  /** Jobs that scored below min_score. Updated to actual cards written before the summary card is created. */
+  scoreBelowMin: number;
+  /** Below-min card write outcomes; recorded in run-once after writes complete. */
+  belowMin: { created: number; failed: number };
   scoreErrors: number;
   deferred: number;
   /** Deferred jobs split by reason. */
@@ -53,6 +57,8 @@ export function emptyStats(): RunStats {
     jd: { fetched: 0, missing: 0, deferred: 0 },
     facts: { done: 0, errors: 0, aborted: null, tokens: 0, models: {} },
     scored: 0,
+    scoreBelowMin: 0,
+    belowMin: { created: 0, failed: 0 },
     scoreErrors: 0,
     deferred: 0,
     deferredBy: { linkedin_cap: 0, fetch_cap: 0, time: 0, scoring_cap: 0 },

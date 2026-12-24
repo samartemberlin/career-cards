@@ -353,7 +353,7 @@ export function createTrelloClient(o: {
     },
 
     cardListActions: (cardId) => call('GET', `/cards/${cardId}/actions`, {
-      query: { filter: 'updateCard:idList', limit: 50 },
+      query: { filter: 'updateCard:idList,createCard', limit: 50 },
       schema: z.array(TListChangeActionSchema).transform((arr): TListChangeAction[] => arr.filter((x): x is TListChangeAction => x !== null)),
     }),
 

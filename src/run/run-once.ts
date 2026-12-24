@@ -24,6 +24,9 @@ import { makeCardCheck } from '../bot/net.ts';
 import { createRunLog, secretsFromEnv } from './log.ts';
 import { isoDateIn, processJobs } from './process.ts';
 import type { ProcessDeps } from './process.ts';
+import { ensureJobLists } from '../trello/job-lists.ts';
+import { createJobCard } from '../trello/writer.ts';
+import { moveMarker } from '../trello/refilter-marker.ts';
 import { activeProfileNames, compileUser } from './profiles.ts';
 import type { ScanOutput } from './scan.ts';
 import { buildScanPlan, loadDefaults } from './sources-plan.ts';
@@ -313,7 +316,7 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
     const scanned = await deps.scan(plan, { log, deadline });
     recordScan(scanned, index.keys, stats, log, runLog.redact);
     const cap = Math.min(settings.scoring_cap, opts.cap ?? Infinity);
-    const jobs = await processJobs(
+    const { scored: jobs, belowMin } = await processJobs(
       scanned.jobs, index.keys, rules.filter,
       {
         fetchJd: deps.fetchJd, ctx, extractor: deps.extractor ?? loadExtractor(), log,
@@ -334,19 +337,84 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
       return await finish('ok');
     }
 
-    if (jobs.length) {
+    // Ensure the Irrelevant list exists before creating the run column; needed so the below-min
+    // onBeforeSummary callback can write cards to it and update stats before the summary card is created.
+    let irrelevantListId: string | undefined;
+    if (belowMin.length > 0) {
+      try {
+        irrelevantListId = (await ensureJobLists(api, deps.boards.jobs))['Irrelevant'];
+      } catch (e) {
+        if (isGuardError(e)) throw e;
+        const warn = `ensureJobLists failed; ${belowMin.length} below-min cards not written: ${firstLine(message(e))}`;
+        log(warn);
+        stats.warnings.push(warn);
+        stats.belowMin.failed = belowMin.length;
+        stats.scoreBelowMin = 0;
+      }
+    }
+
+    if (jobs.length || belowMin.length) {
       try {
         const r = await writeRunColumn(api, {
           board: deps.boards.jobs, name: column, jobs, stats, log,
           redact: runLog.redact,
           ...(settings.labels ? { labels: settings.labels } : {}),
+          createIfEmpty: irrelevantListId !== undefined && belowMin.length > 0 && jobs.length === 0,
+          onBeforeSummary: irrelevantListId ? async (columnListId) => {
+            // Write below-min jobs to Irrelevant; the summary card is created after this returns,
+            // so stats.scoreBelowMin and stats.belowMin reflect the actual write outcomes.
+            stats.scoreBelowMin = 0;
+            const unmarkedCards: string[] = [];
+            for (const job of belowMin) {
+              try {
+                const card = await createJobCard(api, { listId: irrelevantListId!, job, labelIds: [], log });
+                // Retry the marker comment once; on double failure leave the card visible in Irrelevant
+                // so the user can see it and the job key stays known for dedup.
+                let commentFailed = false;
+                for (let attempt = 0; attempt < 2; attempt++) {
+                  try {
+                    await api.comment(card.id, moveMarker(`SCORE_BELOW_MIN: "${job.score}/10"`, columnListId));
+                    commentFailed = false;
+                    break;
+                  } catch (ce) {
+                    if (isGuardError(ce)) throw ce;
+                    commentFailed = true;
+                  }
+                }
+                if (commentFailed) {
+                  log(`below-min card for ${job.key}: marker comment failed — card left in Irrelevant at ${card.shortUrl}`);
+                  unmarkedCards.push(`${card.name} (${card.shortUrl})`);
+                  stats.belowMin.failed++;
+                } else {
+                  stats.scoreBelowMin++;
+                  stats.belowMin.created++;
+                }
+              } catch (e) {
+                if (isGuardError(e)) throw e;
+                log(`below-min card for ${job.key} failed: ${firstLine(message(e))}`);
+                stats.belowMin.failed++;
+              }
+            }
+            if (unmarkedCards.length > 0) {
+              stats.warnings.push(`${unmarkedCards.length} below-min card(s) written without refilter marker: ${unmarkedCards.join(', ')}`);
+            }
+            const creationFailed = stats.belowMin.failed - unmarkedCards.length;
+            if (creationFailed > 0) {
+              stats.warnings.push(`${creationFailed} below-min card(s) could not be written (see log)`);
+            }
+          } : undefined,
         });
         stats.cards = { created: r.created, failed: r.failed };
         if (!r.summary) stats.warnings.push(`the summary card of ${column} could not be written`);
-        if (r.created === 0) stats.warnings.push(`none of the ${jobs.length} job cards could be written`);
+        if (r.created === 0 && jobs.length > 0) stats.warnings.push(`none of the ${jobs.length} job cards could be written`);
       } catch (e) {
         if (isGuardError(e)) throw e;
         stats.cards = { created: 0, failed: jobs.length };
+        if (belowMin.length > 0 && irrelevantListId) {
+          stats.belowMin.failed = belowMin.length;
+          stats.scoreBelowMin = 0;
+          stats.warnings.push(`${belowMin.length} below-min card(s) not written: run column ${column} could not be created`);
+        }
         stats.warnings.push(`the run column ${column} could not be created: ${firstLine(message(e))}`);
         log(`run column ${column} failed: ${firstLine(message(e))}`);
       }

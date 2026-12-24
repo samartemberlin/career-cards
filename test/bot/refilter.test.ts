@@ -8,7 +8,7 @@ import type { CommandCtx } from '../../src/bot/handlers.ts';
 import { APPLY_BUDGET_MS, HANDLER_BUDGET_MS, PLAN_BUDGET_MS, refilterColumn } from '../../src/bot/refilter.ts';
 import {
   MOVE_TO_IRRELEVANT_MARKER, MOVE_BACK_MARKER, moveMarker, parseMoveMarkerOrigin,
-  isMoveToIrrelevantMarker, movedToIrrelevantByBot, newestMoveMarker,
+  isMoveToIrrelevantMarker, movedToIrrelevantByBot, newestMoveMarker, createdInIrrelevantByBot,
 } from '../../src/trello/refilter-marker.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { UserConfig } from '../../src/config/schema.ts';
@@ -157,6 +157,28 @@ test('movedToIrrelevantByBot: true only when marker + bot list change into irrel
   assert.equal(movedToIrrelevantByBot([markerComment], [{ ...botMove, listAfterId: 'L-other' }], bot, 'L-irr'), false);
   // No marker: false
   assert.equal(movedToIrrelevantByBot([], [botMove], bot, 'L-irr'), false);
+});
+
+test('createdInIrrelevantByBot: true when bot createCard into irrelevant + marker + no later move', () => {
+  const bot = 'bot1';
+  const other = 'other';
+  const createDate = '2026-11-17T02:00:00.000Z';
+  const afterDate = '2026-11-17T02:00:01.000Z';
+  const markerComment = { id: 'c1', idMemberCreator: bot, username: '', date: createDate, text: moveMarker('SCORE_BELOW_MIN: "2/10"', 'L-src'), cardId: 'c', boardId: 'b' };
+  const botCreate = { id: 'a1', idMemberCreator: bot, date: createDate, listAfterId: 'L-irr', listAfterName: 'Irrelevant', actionType: 'createCard' as const };
+  const userMove = { id: 'a2', idMemberCreator: other, date: afterDate, listAfterId: 'L-irr', listAfterName: 'Irrelevant', actionType: 'updateCard:idList' as const };
+  // Happy path: bot createCard + marker, no later move
+  assert.ok(createdInIrrelevantByBot([markerComment], [botCreate], bot, 'L-irr'));
+  // No createCard action: false
+  assert.equal(createdInIrrelevantByBot([markerComment], [], bot, 'L-irr'), false);
+  // createCard by other member: false
+  assert.equal(createdInIrrelevantByBot([markerComment], [{ ...botCreate, idMemberCreator: other }], bot, 'L-irr'), false);
+  // createCard into different list: false
+  assert.equal(createdInIrrelevantByBot([markerComment], [{ ...botCreate, listAfterId: 'L-other' }], bot, 'L-irr'), false);
+  // No marker: false
+  assert.equal(createdInIrrelevantByBot([], [botCreate], bot, 'L-irr'), false);
+  // User moved card after creation: false
+  assert.equal(createdInIrrelevantByBot([markerComment], [botCreate, userMove], bot, 'L-irr'), false);
 });
 
 // --- refilterColumn integration tests ---
@@ -538,4 +560,33 @@ test('re-read race on move-back: card moved out of Irrelevant between plan and a
   } finally {
     (s.api as unknown as Record<string, unknown>).card = realCard;
   }
+});
+
+test('card created directly in Irrelevant by bot (below-min) moves back when min_score lowered and refilter run', async () => {
+  const s = await setup();
+  s.loosen(); // No filter rejects; Berlin passes everywhere
+  // Simulate what run-once does for a below-min job: create card in Irrelevant directly (bot is creator),
+  // then add the refilter marker comment.
+  const belowMinCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '2 · Acme — Editor', desc: desc('k:below', 'Berlin'), pos: 'bottom' });
+  await s.raw.comment(belowMinCard.id, moveMarker(`SCORE_BELOW_MIN: "2/10"`, s.column.id));
+  // Run refilter with score 7 (above min_score 4): below-min card now qualifies.
+  const r = await s.run();
+  assert.equal(await s.inList(belowMinCard), s.column.id, 'below-min card restored to origin list');
+  assert.match(r.text, new RegExp(`${COLUMN}: back 1`), 'reply shows one card moved back');
+  // The card now carries the move-back marker comment.
+  const comments = s.fake.commentsOn(belowMinCard.id);
+  assert.ok(comments.some((t) => t === MOVE_BACK_MARKER), 'move-back marker posted');
+});
+
+test('card created in Irrelevant by bot: user move after creation prevents restore', async () => {
+  const s = await setup();
+  s.loosen();
+  const belowMinCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '2 · Acme — Editor', desc: desc('k:below2', 'Berlin'), pos: 'bottom' });
+  await s.raw.comment(belowMinCard.id, moveMarker(`SCORE_BELOW_MIN: "2/10"`, s.column.id));
+  // User moves the card out and back to Irrelevant after bot created it.
+  s.fake.setCardMovedBy(belowMinCard.id, s.toApply.id, USER);
+  s.fake.setCardMovedBy(belowMinCard.id, s.irrelevant.id, USER);
+  const r = await s.run();
+  // createdInIrrelevantByBot returns false (user moved after creation), no restore.
+  assert.equal(await s.inList(belowMinCard), s.irrelevant.id, 'stays in Irrelevant: user moved it after bot created');
 });

@@ -13,9 +13,12 @@ const ARCHIVE_CHUNK = 50;
 const filtered = (s: RunStats): number => s.rejectedPre + s.rejectedPost;
 const deferred = (s: RunStats): number => s.deferred + s.left + s.jd.deferred;
 
-/** `ℹ️ Run · 23 new · 412 filtered · 3 deferred`; "new" is the number of cards this run writes (every scored job). */
+/** `ℹ️ Run · 23 new · 2 below min · 412 filtered · 3 deferred`; "new" is above-min scored jobs; "below min" only shown when > 0. */
 export function summaryTitle(s: RunStats): string {
-  return `${RUN_SUMMARY_PREFIX} · ${s.scored} new · ${filtered(s)} filtered · ${deferred(s)} deferred`;
+  const parts: string[] = [`${s.scored} new`];
+  if (s.scoreBelowMin > 0) parts.push(`${s.scoreBelowMin} below min`);
+  parts.push(`${filtered(s)} filtered`, `${deferred(s)} deferred`);
+  return `${RUN_SUMMARY_PREFIX} · ${parts.join(' · ')}`;
 }
 
 /** Headline counts. Carries no key line, so memory and archiving skip this card. The status card can't be linked: it is
@@ -26,6 +29,7 @@ export function summaryDesc(s: RunStats, redact: (t: string) => string = (t) => 
   const lines = [
     `**Scanned:** ${s.scanned}`,
     `**New:** ${s.scored}`,
+    ...(s.scoreBelowMin > 0 ? [`**Below min score:** ${s.scoreBelowMin} (cards written to Irrelevant)`] : []),
     `**Filtered:** ${filtered(s)}`,
     `**Deferred:** ${deferred(s)} (picked up by the next run)`,
     ...(byParts ? [byParts] : []),
@@ -57,8 +61,10 @@ export function runColumnPos(lists: TList[]): number | 'bottom' {
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** Creates the run column: the summary card, then one card per job in the given order (callers pass best first).
- *  No jobs, no column. A failed job card is logged and counted; scope-guard errors are rethrown. */
+/** Creates the run column: job cards first (best first), then an optional pre-summary callback, then the summary card.
+ *  The summary is written last at pos:'top' so it appears first in the column; this lets the summary card reflect
+ *  counts that the callback updates (e.g. below-min Irrelevant writes). No jobs and no createIfEmpty → no column.
+ *  A failed job card is logged and counted; scope-guard errors are rethrown. */
 export async function writeRunColumn(
   api: BotApi,
   o: {
@@ -70,25 +76,16 @@ export async function writeRunColumn(
     /** Applied to the summary card description; pass `runLog.redact` to enforce the secret-free guarantee. */
     redact?: (s: string) => string;
     log: (s: string) => void;
+    /** Create the column even when jobs is empty (e.g. when below-min cards need a column id as origin). */
+    createIfEmpty?: boolean;
+    /** Called after job cards are written, before the summary card. Use to write cards to other lists
+     *  whose counts should appear in the summary. Must handle its own non-guard errors internally. */
+    onBeforeSummary?: (listId: string) => Promise<void>;
   },
 ): Promise<{ listId: string | null; created: number; failed: number; summary: boolean }> {
-  if (o.jobs.length === 0) return { listId: null, created: 0, failed: 0, summary: false };
+  if (o.jobs.length === 0 && !o.createIfEmpty) return { listId: null, created: 0, failed: 0, summary: false };
 
   const list = await api.createList(o.board, o.name, runColumnPos(await api.lists(o.board, 'open')));
-
-  let summary = false;
-  try {
-    await api.createCard({
-      idList: list.id,
-      name: summaryTitle(o.stats),
-      desc: summaryDesc(o.stats, o.redact ?? ((t) => t)),
-      pos: 'bottom',
-    });
-    summary = true;
-  } catch (e) {
-    if (isGuardError(e)) throw e;
-    o.log(`summary card for ${o.name} failed: ${message(e)}`);
-  }
 
   const colour = new Map((o.labels ?? []).map((l) => [l.name, l.color]));
   const resolve = createLabelResolver(api, o.board, o.log);
@@ -107,6 +104,24 @@ export async function writeRunColumn(
       failed++;
     }
   }
+
+  if (o.onBeforeSummary) await o.onBeforeSummary(list.id);
+
+  // Summary is written last at pos:'top' so it appears first in the list (above job cards).
+  let summary = false;
+  try {
+    await api.createCard({
+      idList: list.id,
+      name: summaryTitle(o.stats),
+      desc: summaryDesc(o.stats, o.redact ?? ((t) => t)),
+      pos: 'top',
+    });
+    summary = true;
+  } catch (e) {
+    if (isGuardError(e)) throw e;
+    o.log(`summary card for ${o.name} failed: ${message(e)}`);
+  }
+
   return { listId: list.id, created, failed, summary };
 }
 

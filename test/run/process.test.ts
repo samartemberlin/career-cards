@@ -59,9 +59,9 @@ async function run(input: Job[], s: Setup = {}, known = new Set<string>()) {
     ...(s.preferences ? { preferences: s.preferences } : {}),
   };
   const stats: RunStats = emptyStats();
-  const result = await processJobs(input, known, filter, deps,
+  const { scored, belowMin } = await processJobs(input, known, filter, deps,
     { cap: 150, deadline: Infinity, today: '2026-11-10', dryRun: false, ...s.opts }, stats);
-  return { result, stats, fetched, requests: llm.requests, logs };
+  return { result: scored, belowMin, stats, fetched, requests: llm.requests, logs };
 }
 
 describe('processJobs', () => {
@@ -272,15 +272,19 @@ describe('processJobs', () => {
     assert.ok(requests.some((r) => r.system.includes('[USER] wants event work.')));
   });
 
-  it('minScore 4: job scored 3 gets no card, counted in SCORE_BELOW_MIN and rejectedPost', async () => {
-    const { result, stats } = await run(jobs(2), {
+  it('minScore 4: job scored 3 is in belowMin, counted in scoreBelowMin, NOT in rejectedPost', async () => {
+    const { result, belowMin, stats } = await run(jobs(2), {
       score: (k) => (k === 'url:job0' ? 3 : 5),
       opts: { minScore: 4 },
     });
     assert.equal(stats.rules.SCORE_BELOW_MIN, 1);
-    assert.equal(stats.rejectedPost, 1);
+    assert.equal(stats.scoreBelowMin, 1);
+    assert.equal(stats.rejectedPost, 0);
     assert.deepEqual(result.map((r) => r.key), ['url:job1']);
-    assert.match(summaryTitle(stats), /· 1 new ·/);
+    assert.equal(belowMin.length, 1);
+    assert.equal(belowMin[0]!.key, 'url:job0');
+    assert.equal(belowMin[0]!.score, 3);
+    assert.match(summaryTitle(stats), /· 1 new · 1 below min ·/);
   });
 
   it('minScore 4: job scored exactly 4 gets a card', async () => {
@@ -301,9 +305,9 @@ describe('processJobs without a masked context', () => {
     const deps: ProcessDeps = {
       fetchJd: async () => ({ jd: JD, meta: {} }), ctx: null, extractor: 'x', call: { fetchImpl: llm.fetchImpl }, log: () => {},
     };
-    const result = await processJobs(jobs(2), new Set(), filter, deps,
+    const { scored } = await processJobs(jobs(2), new Set(), filter, deps,
       { cap: 150, deadline: Infinity, today: '2026-11-10', dryRun: false }, stats);
-    assert.deepEqual(result, []);
+    assert.deepEqual(scored, []);
     assert.deepEqual(llm.requests, []);
     assert.equal(stats.scored, 0);
     assert.equal(stats.leftUnmasked, 2);

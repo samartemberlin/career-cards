@@ -68,6 +68,15 @@ test('summaryTitle counts new, filtered and deferred', () => {
   assert.equal(summaryTitle(stats()), 'ℹ️ Run · 23 new · 412 filtered · 3 deferred');
 });
 
+test('summaryTitle includes below min when scoreBelowMin > 0', () => {
+  assert.equal(summaryTitle(stats({ scoreBelowMin: 2 })), 'ℹ️ Run · 23 new · 2 below min · 412 filtered · 3 deferred');
+});
+
+test('summaryDesc includes below min line when scoreBelowMin > 0', () => {
+  const desc = summaryDesc(stats({ scoreBelowMin: 3 }));
+  assert.ok(desc.includes('**Below min score:** 3 (cards written to Irrelevant)'), 'below min line present');
+});
+
 test('summaryDesc has no key line and points to System › Runs', () => {
   const desc = summaryDesc(stats());
   assert.equal(parseJobKey(desc), null);
@@ -167,8 +176,8 @@ test('no jobs → no list created', async () => {
 });
 
 test('a failed card is counted and the rest are written', async () => {
-  // POSTs to /cards: summary, job 1, job 2 (fails), job 3.
-  const { bid, api } = setup({ failCardNo: 3 });
+  // POSTs to /cards: job 1, job 2 (fails), job 3, summary (pos:top). failCardNo: 2 → job 2 fails.
+  const { bid, api } = setup({ failCardNo: 2 });
   const logs: string[] = [];
   const jobs = [makeJob(9), makeJob(7), makeJob(2)];
   const r = await writeRunColumn(api, { board: bid, name: 'Nov 10 · 01:00', jobs, stats: stats(), log: (s) => logs.push(s) });
@@ -179,7 +188,8 @@ test('a failed card is counted and the rest are written', async () => {
 });
 
 test('a failed summary card is reported, the job cards are still written', async () => {
-  const { bid, api } = setup({ failCardNo: 1 });
+  // POSTs to /cards: job 1, job 2, summary (pos:top). failCardNo: 3 → summary fails.
+  const { bid, api } = setup({ failCardNo: 3 });
   const r = await writeRunColumn(api, { board: bid, name: 'Nov 10 · 01:00', jobs: [makeJob(9), makeJob(7)], stats: stats(), log: noLog });
   assert.deepEqual({ created: r.created, failed: r.failed, summary: r.summary }, { created: 2, failed: 0, summary: false });
 });

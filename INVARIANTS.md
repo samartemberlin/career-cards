@@ -30,9 +30,10 @@ with the owner's agreement. Each line names where it is enforced.
     to change.
 11. **The bot never moves or re-sorts a card**, except:
     the nightly run archives the cards of a run column that was closed;
+    the nightly run places below-minimum-score jobs as new cards directly in Irrelevant (never moves existing cards);
     refresh moves closed postings from open run columns and To apply to Closed;
     refilter moves non-matching cards to Irrelevant and moves them back when they pass again ([refilter-design.md](docs/refilter-design.md)).
-    Every move gets a comment.
+    Every move gets a comment, and so does every card the run places in Irrelevant.
 12. **No state outside Trello.** The bot's memory is its marker comments and Trello's own history.
 13. **Never touch a card the user moved or archived by hand**, and re-read a card right before changing it.
 14. **An unusable Profiles card stops the run before the scan**, never a fallback rule.

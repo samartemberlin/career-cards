@@ -55,6 +55,12 @@ export type ProcessDeps = {
 
 export type ProcessedJob = ScoredJob & { shadow?: Penalties };
 
+export type ProcessResult = {
+  scored: ProcessedJob[];
+  /** Jobs that scored below min_score; each should become a card in Irrelevant. */
+  belowMin: ProcessedJob[];
+};
+
 export type ProcessOpts = {
   cap: number;
   /** Epoch ms after which no description fetch, facts or scoring call starts. */
@@ -93,7 +99,7 @@ export async function processJobs(
   deps: ProcessDeps,
   opts: ProcessOpts,
   stats: RunStats,
-): Promise<ProcessedJob[]> {
+): Promise<ProcessResult> {
   const { cap, deadline, today, dryRun, fetchConcurrency = 6, maxFetch = cap * 2, maxLinkedinJd = 40, minScore = 0 } = opts;
   const { ctx, log } = deps;
   // Every rejection is logged with its evidence: a wrong one is otherwise invisible, since rejected jobs are never scored.
@@ -117,12 +123,12 @@ export async function processJobs(
     const why = filter({ key: j.key, url: j.url, company: j.company, title: j.title, location: j.location });
     if (why) { reject(j, why); stats.rejectedPre++; } else survivors.push(j);
   }
-  if (dryRun) return [];
+  if (dryRun) return { scored: [], belowMin: [] };
   if (!ctx) {
     stats.leftUnmasked += survivors.length;
     stats.aborted ??= 'no masked scoring context: nothing scored';
     log(`${stats.aborted} (${survivors.length} jobs left for the next run)`);
-    return [];
+    return { scored: [], belowMin: [] };
   }
 
   // Split LinkedIn and fetch caps for deferredBy tracking.
@@ -188,23 +194,36 @@ export async function processJobs(
   const order = new Map(batch.map((j, i) => [j.key, i]));
   const byKey = new Map(batch.map((j) => [j.key, j]));
 
+  const belowMinResults: typeof res.results = [];
   const passedMin = res.results.filter((r) => {
     if (r.score < minScore) {
-      reject(byKey.get(r.key)!, `SCORE_BELOW_MIN: "${r.score}/10"`);
-      stats.rejectedPost++;
+      belowMinResults.push(r);
       return false;
     }
     return true;
   });
 
+  // Track below-min jobs in rules (for drop lines) and in scoreBelowMin, but NOT in rejectedPost.
+  for (const r of belowMinResults) {
+    const id = 'SCORE_BELOW_MIN';
+    stats.rules[id] = (stats.rules[id] ?? 0) + 1;
+    const examples = (stats.ruleExamples[id] ??= Object.create(null) as Record<string, number>);
+    const ev = `${r.score}/10`;
+    const exKey = ev in examples || Object.keys(examples).length < MAX_EXAMPLES ? ev : MORE_EXAMPLES;
+    examples[exKey] = (examples[exKey] ?? 0) + 1;
+    stats.scoreBelowMin++;
+    const j = byKey.get(r.key)!;
+    log(`below min ${j.key} (${j.company} — ${j.title}): ${r.score}/10`);
+  }
+
   stats.scored += passedMin.length;
-  const scored = passedMin.map((r) => byKey.get(r.key)!);
+  const scoredJobs = passedMin.map((r) => byKey.get(r.key)!);
 
   // Facts come after scoring and only for scored jobs: they feed labels, card fields and the shadow penalties,
   // while the score is what the user waits for, so facts get whatever budget scoring left.
   let facts = new Map<string, Facts>();
   try {
-    const r = await extractAll({ llm: ctx.llm, jobs: scored, extractor: deps.extractor, deadline, fetchImpl: deps.call?.fetchImpl, log });
+    const r = await extractAll({ llm: ctx.llm, jobs: scoredJobs, extractor: deps.extractor, deadline, fetchImpl: deps.call?.fetchImpl, log });
     facts = r.facts;
     stats.facts.done += r.facts.size;
     stats.facts.errors += r.errors.length;
@@ -215,21 +234,29 @@ export async function processJobs(
     log(`facts failed: ${(e as Error).message}`);
   }
 
-  return passedMin
+  const buildTrace = (j: Job, r: { score: number }): JobTrace | undefined => {
+    const base = traceOf.get(j.key);
+    return base ? { profile: base.profile, foundBy: j.source ?? '—', passed: base.passed, score: r.score, min: minScore } : undefined;
+  };
+
+  const belowMin: ProcessedJob[] = belowMinResults.map((r): ProcessedJob => {
+    const j = byKey.get(r.key)!;
+    const trace = buildTrace(j, r);
+    return {
+      ...j, score: r.score, reason: r.reason, flags: r.flags,
+      ...(r.title_en ? { title_en: r.title_en } : {}),
+      ...(trace ? { trace } : {}),
+    };
+  });
+
+  const scored = passedMin
     .map((r): ProcessedJob => {
       const j = byKey.get(r.key)!;
       const f = facts.get(r.key);
       const due = f?.deadline;
       // A past facts deadline would put an expired date on the card; the posting passed the EXPIRED check on its own data.
       const fill = !j.deadline && due && due >= today ? { deadline: due } : {};
-      const traceBase = traceOf.get(j.key);
-      const trace: JobTrace | undefined = traceBase ? {
-        profile: traceBase.profile,
-        foundBy: j.source ?? '—',
-        passed: traceBase.passed,
-        score: r.score,
-        min: minScore,
-      } : undefined;
+      const trace = buildTrace(j, r);
       const out: ProcessedJob = {
         ...j, ...fill, score: r.score, reason: r.reason, flags: r.flags,
         ...(r.title_en ? { title_en: r.title_en } : {}), ...(f ? { facts: f } : {}),
@@ -247,4 +274,6 @@ export async function processJobs(
       return out;
     })
     .sort((a, b) => b.score - a.score || order.get(a.key)! - order.get(b.key)!);
+
+  return { scored, belowMin };
 }
