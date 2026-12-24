@@ -24,6 +24,9 @@ import { makeCardCheck } from '../bot/net.ts';
 import { createRunLog, secretsFromEnv } from './log.ts';
 import { isoDateIn, processJobs } from './process.ts';
 import type { ProcessDeps } from './process.ts';
+import { ensureJobLists } from '../trello/job-lists.ts';
+import { createJobCard } from '../trello/writer.ts';
+import { moveMarker } from '../trello/refilter-marker.ts';
 import { activeProfileNames, compileUser } from './profiles.ts';
 import type { ScanOutput } from './scan.ts';
 import { buildScanPlan, loadDefaults } from './sources-plan.ts';
@@ -313,7 +316,7 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
     const scanned = await deps.scan(plan, { log, deadline });
     recordScan(scanned, index.keys, stats, log, runLog.redact);
     const cap = Math.min(settings.scoring_cap, opts.cap ?? Infinity);
-    const jobs = await processJobs(
+    const { scored: jobs, belowMin } = await processJobs(
       scanned.jobs, index.keys, rules.filter,
       {
         fetchJd: deps.fetchJd, ctx, extractor: deps.extractor ?? loadExtractor(), log,
@@ -334,21 +337,48 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
       return await finish('ok');
     }
 
-    if (jobs.length) {
+    let runColumnListId: string | null = null;
+    if (jobs.length || belowMin.length) {
       try {
         const r = await writeRunColumn(api, {
           board: deps.boards.jobs, name: column, jobs, stats, log,
           redact: runLog.redact,
           ...(settings.labels ? { labels: settings.labels } : {}),
+          createIfEmpty: belowMin.length > 0 && jobs.length === 0,
         });
+        runColumnListId = r.listId;
         stats.cards = { created: r.created, failed: r.failed };
         if (!r.summary) stats.warnings.push(`the summary card of ${column} could not be written`);
-        if (r.created === 0) stats.warnings.push(`none of the ${jobs.length} job cards could be written`);
+        if (r.created === 0 && jobs.length > 0) stats.warnings.push(`none of the ${jobs.length} job cards could be written`);
       } catch (e) {
         if (isGuardError(e)) throw e;
         stats.cards = { created: 0, failed: jobs.length };
         stats.warnings.push(`the run column ${column} could not be created: ${firstLine(message(e))}`);
         log(`run column ${column} failed: ${firstLine(message(e))}`);
+      }
+    }
+
+    if (belowMin.length > 0) {
+      let irrelevantListId: string | undefined;
+      try {
+        const jobLists = await ensureJobLists(api, deps.boards.jobs);
+        irrelevantListId = jobLists['Irrelevant'];
+      } catch (e) {
+        if (isGuardError(e)) throw e;
+        log(`ensureJobLists failed; ${belowMin.length} below-min cards not written: ${firstLine(message(e))}`);
+      }
+      if (irrelevantListId) {
+        // The origin list for refilter move-back is the run column; fall back to Irrelevant when the column wasn't created.
+        const originListId = runColumnListId ?? irrelevantListId;
+        for (const job of belowMin) {
+          try {
+            const card = await createJobCard(api, { listId: irrelevantListId, job, labelIds: [], log });
+            await api.comment(card.id, moveMarker(`SCORE_BELOW_MIN: "${job.score}/10"`, originListId));
+          } catch (e) {
+            if (isGuardError(e)) throw e;
+            log(`below-min card for ${job.key} failed: ${firstLine(message(e))}`);
+          }
+        }
       }
     }
     {

@@ -45,7 +45,7 @@ export function newestMoveMarker(comments: TComment[], botId: string): TComment 
 
 /**
  * True when: the newest bot refilter comment is a move-to-Irrelevant marker AND
- * the card's most recent list-change action into `irrelevantListId` was made by the bot after that marker.
+ * the card's most recent list-change action (updateCard:idList) into `irrelevantListId` was made by the bot after that marker.
  * This double-check prevents moving back a card the user manually moved or whose history was otherwise altered.
  */
 export function movedToIrrelevantByBot(
@@ -56,10 +56,43 @@ export function movedToIrrelevantByBot(
 ): boolean {
   const marker = newestMoveMarker(comments, botId);
   if (!marker) return false;
+  // Only consider updateCard:idList actions (not createCard) for the move check.
   const movedIn = [...listChanges]
     .sort(newestFirst)
-    .find((a) => a.listAfterId === irrelevantListId);
+    .find((a) => a.listAfterId === irrelevantListId && a.actionType !== 'createCard');
   return movedIn !== undefined
     && movedIn.idMemberCreator === botId
     && Date.parse(movedIn.date) >= Date.parse(marker.date);
+}
+
+/**
+ * True when: the bot created the card directly in Irrelevant (createCard action by bot into irrelevantListId)
+ * carrying a move-to-Irrelevant marker comment, with no updateCard:idList action after the creation.
+ * This covers below-min cards placed directly into Irrelevant at run time.
+ */
+export function createdInIrrelevantByBot(
+  comments: TComment[],
+  listChanges: TListChangeAction[],
+  botId: string,
+  irrelevantListId: string,
+): boolean {
+  const marker = newestMoveMarker(comments, botId);
+  if (!marker) return false;
+  const created = [...listChanges]
+    .sort(newestFirst)
+    .find((a) => a.actionType === 'createCard' && a.listAfterId === irrelevantListId && a.idMemberCreator === botId);
+  if (!created) return false;
+  // No updateCard:idList at or after creation: the card has not been relocated since.
+  return !listChanges.some((a) => a.actionType === 'updateCard:idList' && Date.parse(a.date) >= Date.parse(created.date));
+}
+
+/** True when the bot placed the card in Irrelevant, either by moving it or by creating it there directly. */
+export function botPlacedInIrrelevant(
+  comments: TComment[],
+  listChanges: TListChangeAction[],
+  botId: string,
+  irrelevantListId: string,
+): boolean {
+  return movedToIrrelevantByBot(comments, listChanges, botId, irrelevantListId)
+    || createdInIrrelevantByBot(comments, listChanges, botId, irrelevantListId);
 }

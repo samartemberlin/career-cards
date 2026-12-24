@@ -68,6 +68,15 @@ test('summaryTitle counts new, filtered and deferred', () => {
   assert.equal(summaryTitle(stats()), 'ℹ️ Run · 23 new · 412 filtered · 3 deferred');
 });
 
+test('summaryTitle includes below min when scoreBelowMin > 0', () => {
+  assert.equal(summaryTitle(stats({ scoreBelowMin: 2 })), 'ℹ️ Run · 23 new · 2 below min · 412 filtered · 3 deferred');
+});
+
+test('summaryDesc includes below min line when scoreBelowMin > 0', () => {
+  const desc = summaryDesc(stats({ scoreBelowMin: 3 }));
+  assert.ok(desc.includes('**Below min score:** 3 (cards written to Irrelevant)'), 'below min line present');
+});
+
 test('summaryDesc has no key line and points to System › Runs', () => {
   const desc = summaryDesc(stats());
   assert.equal(parseJobKey(desc), null);

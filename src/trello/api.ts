@@ -101,22 +101,29 @@ export const TCommentActionSchema = z.object({
 }));
 export type TComment = z.infer<typeof TCommentActionSchema>;
 
-/** Flattened from a Trello `updateCard:idList` action: who moved a card to another list, and to which list. */
-export type TListChangeAction = { id: string; idMemberCreator: string; date: string; listAfterId: string; listAfterName: string };
+/** Flattened from a Trello `updateCard:idList` or `createCard` action: who placed a card into a list, and which list. */
+export type TListChangeAction = { id: string; idMemberCreator: string; date: string; listAfterId: string; listAfterName: string; actionType?: 'createCard' | 'updateCard:idList' };
 export const TListChangeActionSchema = z.object({
   id: z.string(),
   idMemberCreator: z.string(),
   date: z.string(),
+  type: z.string().optional(),
   data: z.object({
     // listAfter is absent on moveCardToBoard (inter-board moves): those entries are dropped by the caller.
     listAfter: z.object({ id: z.string(), name: z.string() }).strip().optional(),
     listBefore: z.object({ id: z.string(), name: z.string() }).strip().optional(),
+    // list is present on createCard actions.
+    list: z.object({ id: z.string(), name: z.string() }).strip().optional(),
   }).strip(),
-}).strip().transform((a): TListChangeAction | null =>
-  a.data.listAfter
-    ? { id: a.id, idMemberCreator: a.idMemberCreator, date: a.date, listAfterId: a.data.listAfter.id, listAfterName: a.data.listAfter.name }
-    : null
-);
+}).strip().transform((a): TListChangeAction | null => {
+  if (a.data.listAfter) {
+    return { id: a.id, idMemberCreator: a.idMemberCreator, date: a.date, listAfterId: a.data.listAfter.id, listAfterName: a.data.listAfter.name, actionType: 'updateCard:idList' };
+  }
+  if (a.data.list && a.type === 'createCard') {
+    return { id: a.id, idMemberCreator: a.idMemberCreator, date: a.date, listAfterId: a.data.list.id, listAfterName: a.data.list.name, actionType: 'createCard' };
+  }
+  return null;
+});
 
 export interface TrelloApi {
   me(): Promise<TMember>;

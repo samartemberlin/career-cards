@@ -577,6 +577,66 @@ test('min_score default (4): Settings without min_score drops a low-scoring job,
   assert.equal(cards.length - 1, 1, 'only one job card in the column (plus summary)');
 });
 
+test('below-min job: card written to Irrelevant with refilter marker comment, counted in scoreBelowMin', async () => {
+  // row-1 scores 2 (below default min_score 4); row-2 scores 8
+  const t = await setup({ rows: [row(1), row(2)], score: (k) => (k === 'test:row-1' ? 2 : 8) });
+  t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
+  const out = await run(t.deps);
+  assert.equal(out.state, 'ok');
+  assert.equal(out.stats.scoreBelowMin, 1, 'one below-min job');
+  assert.equal(out.stats.rejectedPost, 0, 'below-min does not count as rejectedPost');
+  // Irrelevant list is created by ensureJobLists and contains the below-min card
+  const irrelevantCards = await columnCards(t, 'Irrelevant');
+  assert.equal(irrelevantCards.length, 1, 'one below-min card in Irrelevant');
+  const belowCard = irrelevantCards[0]!;
+  // Key must be in the card desc for dedup
+  assert.ok(parseJobKey(belowCard.desc) !== null, 'below-min card has parseable career-cards-key');
+  assert.equal(parseJobKey(belowCard.desc), 'test:row-1');
+  // Comment with refilter marker
+  const comments = t.fake.commentsOn(belowCard.id);
+  assert.equal(comments.length, 1, 'one comment on the below-min card');
+  assert.ok(comments[0]!.includes('SCORE_BELOW_MIN'), 'comment includes SCORE_BELOW_MIN');
+  assert.ok(comments[0]!.includes('2/10'), 'comment includes the score');
+  assert.ok(comments[0]!.includes('\n[‌](https://career-cards.invalid/refilter/'), 'comment has invisible machine link');
+});
+
+test('below-min card: second run treats key as known and skips it', async () => {
+  // row-1 always scores 2 (below min_score 4)
+  const t = await setup({ rows: [row(1), row(2)], score: (k) => (k === 'test:row-1' ? 2 : 8) });
+  t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
+  // First run: creates below-min card in Irrelevant
+  const out1 = await run(t.deps);
+  assert.equal(out1.state, 'ok');
+  assert.equal(out1.stats.scoreBelowMin, 1);
+  // Second run: same rows; row-1 key is now known (in Irrelevant), so it should be skipped
+  const out2 = await run(t.deps);
+  assert.equal(out2.state, 'ok');
+  assert.equal(out2.stats.scoreBelowMin, 0, 'below-min job is known in second run');
+  assert.ok(out2.stats.known >= 1, 'row-1 at least counted as known in second run');
+  const irrelevantCards = await columnCards(t, 'Irrelevant');
+  assert.equal(irrelevantCards.length, 1, 'still only one card in Irrelevant after second run');
+});
+
+test('below-min only: run column still created for the summary card, summaryTitle includes below min', async () => {
+  // All jobs score below min
+  const t = await setup({ rows: [row(1)], score: () => 1 });
+  t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
+  const out = await run(t.deps);
+  assert.equal(out.state, 'ok');
+  assert.equal(out.stats.scoreBelowMin, 1);
+  assert.equal(out.stats.scored, 0);
+  // Run column still created (createIfEmpty)
+  const cards = await columnCards(t, COLUMN);
+  assert.ok(cards.length >= 1, 'run column created even when only below-min jobs');
+  assert.ok(cards.some((c) => isRunSummaryTitle(c.name)), 'summary card in run column');
+  // Summary title includes below min
+  const summary = cards.find((c) => isRunSummaryTitle(c.name));
+  assert.ok(summary!.name.includes('1 below min'), 'summary title shows below min count');
+  // Irrelevant list has the card
+  const irrelevantCards = await columnCards(t, 'Irrelevant');
+  assert.equal(irrelevantCards.length, 1, 'one below-min card in Irrelevant');
+});
+
 test('a card written by run-once round-trips through parseJobTrace with a non-empty profile and score', async () => {
   const t = await setup({ rows: [row(2)] });
   const out = await run(t.deps);
