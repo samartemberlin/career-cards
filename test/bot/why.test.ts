@@ -225,13 +225,13 @@ test('why: compile unavailable (invalid model answer) → invalid reply, counted
 
 // --- Sources and search term checks (Task 7) ---
 
-test('why: site not in sources AND filter passes → "not in Sources" message', async () => {
+test('why: site not in sources AND filter passes → "not in Sources" message (counted: compile ran)', async () => {
   // 8.8.8.8 is not in sources.add; Event Manager passes Berlin filter.
   const jd: FetchJdResult = { jd: 'Plan events.', meta: { title: 'Event Manager', location: 'Berlin, Germany' } };
   const { ctx } = setup(async () => jd);
   const result = await explainFilter(ctx, { link: 'https://8.8.8.8/event-manager/30' });
   assert.ok(result.text.includes('not in your Sources'), `unexpected text: ${result.text}`);
-  assert.equal(result.uncounted, true);
+  assert.equal(result.uncounted, undefined, 'compile ran — counts');
 });
 
 test('why: site in sources and title matches search term → "No filter rejects it"', async () => {
@@ -251,4 +251,36 @@ test('why: LinkedIn disabled (by host, not path) → LinkedIn disabled message',
   const result = await explainFilter(ctx, { link: 'https://8.8.8.8/linkedin.com/jobs/123' });
   // 8.8.8.8 is not a LinkedIn host; must not get the LinkedIn-disabled reply
   assert.ok(!result.text.includes('LinkedIn'), `should not gate on linkedin in path: ${result.text}`);
+});
+
+// --- I3: provider-host matching ---
+
+test('why: site from a default job board (arbeitnow) recognised via provider host', async () => {
+  // arbeitnow.com is a default job_board in portals.yml (provider: arbeitnow).
+  // Its postings should count as "in Sources" without a careers_url.
+  const jd: FetchJdResult = { jd: 'Plan events.', meta: { title: 'Event Manager', location: 'Berlin, Germany' } };
+  const { ctx } = setup(async () => jd);
+  const result = await explainFilter(ctx, { link: 'https://www.arbeitnow.com/jobs/event-manager-123' });
+  assert.ok(result.text.startsWith('No filter rejects it'), `should be in sources: ${result.text}`);
+});
+
+// --- N2: role-name gap only on keyword-queried sources ---
+
+test('why: role-name match on keyword-queried source (arbeitsagentur) → advises adding search term', async () => {
+  // "Software Engineer" matches title_include ('engineer') but not search_terms ('event manager').
+  // arbeitsagentur is keyword-queried, so a role-name match isn't enough to surface it.
+  const jd: FetchJdResult = { jd: 'Build software.', meta: { title: 'Software Engineer', location: 'Berlin, Germany' } };
+  const { ctx } = setup(async () => jd);
+  const result = await explainFilter(ctx, { link: 'https://www.arbeitsagentur.de/jobsuche/jobdetail/abc123' });
+  assert.ok(result.text.includes('role name filter'), `expected role-name gap message: ${result.text}`);
+  assert.ok(result.text.includes('search term') || result.text.includes('search'), `should advise search term: ${result.text}`);
+});
+
+test('why: role-name match on fetch-all source (arbeitnow) → "No filter rejects it" (N2 non-keyword)', async () => {
+  // "Software Engineer" matches title_include ('engineer') but not search_terms ('event manager').
+  // arbeitnow is a fetch-all board, so title_include match is enough — it would be fetched.
+  const jd: FetchJdResult = { jd: 'Build software.', meta: { title: 'Software Engineer', location: 'Berlin, Germany' } };
+  const { ctx } = setup(async () => jd);
+  const result = await explainFilter(ctx, { link: 'https://www.arbeitnow.com/jobs/software-engineer-456' });
+  assert.ok(result.text.startsWith('No filter rejects it'), `fetch-all source: title_include match = passing: ${result.text}`);
 });

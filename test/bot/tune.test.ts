@@ -14,6 +14,7 @@ import type { CompileReply } from '../support/fake-llm.ts';
 import { testConfig } from '../support/user-config.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { FetchJson } from '../../src/pipeline/llm.ts';
+import { loadPrompt } from '../../src/bot/prompt.ts';
 
 const JOBS_BOARD = 'fa4e00000000000000000005';
 const BOARDS: UserBoards = { jobs: JOBS_BOARD, profiles: 'fa4e0000000000000000000c', system: 'fa4e0000000000000000000d' };
@@ -363,15 +364,15 @@ test('wouldPass: card score below min → "Would move to Irrelevant" with score'
   assert.ok(result.text.includes('2/10'), `score in reply: ${result.text}`);
 });
 
-test('wouldPass: link not fetchable → "couldn\'t read the posting", uncounted', async () => {
+test('wouldPass: link not fetchable → "couldn\'t read the posting" (counted: compile ran)', async () => {
   const { ctx, raw } = setup({ compile: () => COMPILED });
   const list = await raw.createList(JOBS_BOARD, 'Open', 'bottom');
   const card = await makeJobCard(raw, list.id, { title: 'Event Manager' });
   (ctx.action as { cardId: string }).cardId = card.id;
-  // fetchJd returns null; the compile call still happens (runCompile runs before link fetch)
+  // fetchJd returns null; compile still ran, so the reply is counted.
   const result = await wouldPass(ctx, { link: 'https://8.8.8.8/event-manager/1' });
   assert.ok(result.text.includes("couldn't read"), `unexpected: ${result.text}`);
-  assert.equal(result.uncounted, true);
+  assert.equal(result.uncounted, undefined, 'compile ran — counts');
 });
 
 // ── notForMe ──────────────────────────────────────────────────────────────────
@@ -406,7 +407,7 @@ test('notForMe: model returns valid card → reply has card name and link', asyn
 });
 
 test('notForMe: reply is only on the asking card (no Config card comments)', async () => {
-  const { ctx, raw } = setup({
+  const { ctx, raw, fake } = setup({
     compile: () => COMPILED,
     stageReply: (stage) => stage === 'not-for-me'
       ? JSON.stringify({ card: "Where & how I work", line: "- Berlin only" })
@@ -416,13 +417,12 @@ test('notForMe: reply is only on the asking card (no Config card comments)', asy
   const card = await makeJobCard(raw, list.id, { title: 'Event Manager' });
   (ctx.action as { cardId: string }).cardId = card.id;
 
-  // Count comments before.
-  const profilesCommentsBefore = raw;  // just a ref check
-  void profilesCommentsBefore;
-
-  await notForMe(ctx, { reason: 'too senior' });
-  // The handler should NOT write to any card; writing is done by dispatch (outside the handler).
-  // Just verify no uncaught errors and result is well-formed.
+  const result = await notForMe(ctx, { reason: 'too senior' });
+  // Handler returns a HandlerResult; dispatch (not the handler) posts it to the asking card only.
+  assert.ok(typeof result.text === 'string' && result.text.length > 0, 'has text reply');
+  assert.equal(result.links?.length, 1, 'exactly one link (the matched Config card)');
+  // The handler itself must not post anywhere — the job card has no comment yet.
+  assert.deepEqual(fake.commentsOn(card.id), [], 'handler does not post on its own');
 });
 
 // ── similarTitles ─────────────────────────────────────────────────────────────
@@ -501,4 +501,103 @@ test('similarTitles: masking — rolesCard text goes through masking.details bef
   const simCall = sentinelRequests.find((r) => r.system.includes('similar-titles'));
   assert.ok(simCall, 'similar-titles model call was made');
   assert.ok(!simCall!.user.includes(SENTINEL), `sentinel unmasked in prompt: ${simCall!.user.slice(0, 300)}`);
+});
+
+// ── N1: prompt–schema agreement ───────────────────────────────────────────────
+
+test('not-for-me prompt names the card and line schema keys', () => {
+  const text = loadPrompt('not-for-me');
+  assert.ok(text.includes('"card"'), 'not-for-me prompt names "card" key');
+  assert.ok(text.includes('"line"'), 'not-for-me prompt names "line" key');
+  assert.ok(!text.includes('"reply"'), 'not-for-me prompt does not use old "reply" key');
+});
+
+test('similar-titles prompt names the titles schema key', () => {
+  const text = loadPrompt('similar-titles');
+  assert.ok(text.includes('"titles"'), 'similar-titles prompt names "titles" key');
+  assert.ok(!text.includes('"reply"'), 'similar-titles prompt does not use old "reply" key');
+});
+
+// ── whyHere: Config edited since ─────────────────────────────────────────────
+
+test('whyHere: Config edited since card creation → prompt includes "Config edited since"', async () => {
+  const capturedRequests: { system: string; user: string }[] = [];
+  const { ctx, raw, fake } = setup({
+    compile: () => COMPILED,
+    stageReply: (stage) => stage === 'why-here' ? JSON.stringify({ reply: 'Reply from model.' }) : null,
+  });
+  const origFetch = ctx.call!.fetchImpl!;
+  (ctx.call as { fetchImpl: FetchJson }).fetchImpl = async (url, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+    const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
+    const user = messages.filter((m) => m.role !== 'system').map((m) => m.content).join('\n');
+    capturedRequests.push({ system, user });
+    return origFetch(url, init);
+  };
+  const list = await raw.createList(JOBS_BOARD, 'Nov 12 · 01:00', 'bottom');
+  const card = await makeJobCard(raw, list.id, { title: 'Event Manager', withTrace: true });
+  (ctx.action as { cardId: string }).cardId = card.id;
+  // FakeTrello IDs start with fa4f… (Unix timestamp ≈ year 2103); use a far-future date for the
+  // desc change so it sorts after cardCreatedAt(card.id) in string comparison.
+  fake.addDescChange(BOARDS.profiles, "Role names I'd take", '2200-01-01T00:00:00.000Z');
+
+  const result = await whyHere(ctx);
+  assert.equal(result.text, 'Reply from model.');
+  const r = capturedRequests.find((req) => req.system.includes('why-here'));
+  assert.ok(r?.user.includes('Config edited since'), `expected "Config edited since" in prompt; got: ${r?.user?.slice(0, 400)}`);
+});
+
+// ── whyHere: prompt content with trace ───────────────────────────────────────
+
+test('whyHere: prompt contains trace data, score, min_score, Config card URL', async () => {
+  const capturedRequests: { system: string; user: string }[] = [];
+  const { ctx, raw } = setup({
+    compile: () => COMPILED,
+    stageReply: (stage) => stage === 'why-here' ? JSON.stringify({ reply: 'ok' }) : null,
+  });
+  const origFetch = ctx.call!.fetchImpl!;
+  (ctx.call as { fetchImpl: FetchJson }).fetchImpl = async (url, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+    const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
+    const user = messages.filter((m) => m.role !== 'system').map((m) => m.content).join('\n');
+    capturedRequests.push({ system, user });
+    return origFetch(url, init);
+  };
+  const list = await raw.createList(JOBS_BOARD, 'Nov 12 · 01:00', 'bottom');
+  const card = await makeJobCard(raw, list.id, { title: 'Event Manager', withTrace: true, score: 7 });
+  (ctx.action as { cardId: string }).cardId = card.id;
+
+  await whyHere(ctx);
+
+  const r = capturedRequests.find((req) => req.system.includes('why-here'));
+  assert.ok(r, 'why-here model call was made');
+  assert.ok(r!.user.includes('Default'), `profile name in prompt: ${r!.user.slice(0, 500)}`);
+  assert.ok(r!.user.includes('PLACE_KEPT'), `passed rules in prompt: ${r!.user.slice(0, 500)}`);
+  assert.ok(r!.user.includes('7/10'), `score in prompt: ${r!.user.slice(0, 500)}`);
+  assert.ok(r!.user.includes('Minimum score: 4'), `min score in prompt: ${r!.user.slice(0, 500)}`);
+  assert.ok(r!.user.includes('https://trello.com/c/'), `Config card URL in prompt: ${r!.user.slice(0, 500)}`);
+});
+
+// ── wouldPass: fetchable link ─────────────────────────────────────────────────
+
+test('wouldPass: fetchable link → compiles and scores, returns result', async () => {
+  const { ctx, raw } = setup({
+    compile: () => COMPILED,
+    score: () => 6,
+    jdFn: async (): Promise<FetchJdResult> => ({
+      jd: 'Join our event team.',
+      meta: { title: 'Event Manager', company: 'TechCorp', location: 'Berlin' },
+    }),
+  });
+  const list = await raw.createList(JOBS_BOARD, 'Open', 'bottom');
+  const card = await makeJobCard(raw, list.id, { title: 'Event Manager' });
+  (ctx.action as { cardId: string }).cardId = card.id;
+
+  // Use an IP address directly to skip DNS; 8.8.8.8 is public so assertPublicUrl passes.
+  const result = await wouldPass(ctx, { link: 'https://8.8.8.8/event-manager/1' });
+  assert.ok(
+    result.text.includes('Would stay') || result.text.includes('Would move') || result.text.includes('score'),
+    `unexpected: ${result.text}`,
+  );
+  assert.equal(result.uncounted, undefined, 'compile + score counted');
 });

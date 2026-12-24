@@ -193,13 +193,13 @@ export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promi
     try {
       await assertPublicUrl(args.link, ctx.net.urlGuard);
     } catch (e) {
-      if (e instanceof BlockedUrlError) return { text: "I can't check that link: it doesn't point to a public web address.", uncounted: true };
+      if (e instanceof BlockedUrlError) return { text: "I can't check that link: it doesn't point to a public web address." };
       throw e;
     }
     const key = jobKey(args.link);
     const fetched = await ctx.net.fetchJd({ key, url: args.link });
-    if (!fetched) return { text: "I couldn't read the posting, so I can't check it against your filters.", uncounted: true };
-    if (!fetched.meta.title) return { text: "I couldn't find the job title on that page.", uncounted: true };
+    if (!fetched) return { text: "I couldn't read the posting, so I can't check it against your filters." };
+    if (!fetched.meta.title) return { text: "I couldn't find the job title on that page." };
     jobForFilter = {
       key, url: args.link, jd: fetched.jd, company: fetched.meta.company ?? '',
       title: fetched.meta.title,
@@ -216,7 +216,7 @@ export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promi
       };
     }
     const job = parseJobCard(card.name, card.desc);
-    if (!job) return { text: JOB_ONLY_REPLY('would-pass'), uncounted: true };
+    if (!job) return { text: JOB_ONLY_REPLY('would-pass') };
     jobForFilter = {
       key: job.key, url: job.url, jd: job.jd, company: job.company, title: job.title,
       ...(job.location ? { location: job.location } : {}),
@@ -291,7 +291,7 @@ export async function notForMe(ctx: CommandCtx, args: { reason: string }): Promi
   const { cfg } = result;
 
   const configCards = allConfigCards(cfg);
-  if (configCards.length === 0) return { text: "No Config cards found. Set up your Profiles board first.", uncounted: true };
+  if (configCards.length === 0) return { text: "No Config cards found. Set up your Profiles board first." };
 
   const cardList = configCards.map((c) => `- "${c.name}": ${c.url}`).join('\n');
 
@@ -318,7 +318,7 @@ export async function notForMe(ctx: CommandCtx, args: { reason: string }): Promi
 
   // Code builds the reply: exact card name with its link.
   const matchedCard = configCards.find((c) => c.name === value.card);
-  if (!matchedCard) return { text: "The model named an unexpected Config card — please try again.", uncounted: true };
+  if (!matchedCard) return { text: "The model named an unexpected Config card — please try again." };
 
   const reply = `Add this line to "${matchedCard.name}" [link 1]:\n\n> ${value.line}`;
   return { text: reply, links: [matchedCard.url] };

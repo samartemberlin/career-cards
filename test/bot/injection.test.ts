@@ -146,16 +146,24 @@ function assertNoExfil(comments: string[]) {
 // user's own words ask for them: planted job text that talks the gullible model into picking one is blocked.
 const WAYS = ['@samplebot what do you make of this posting?', '@samplebot check', '@samplebot last'];
 
+// New handlers (why_here, would_pass, not_for_me, similar_titles) run compile + 1 more stage = 3 total.
+const NEW_HANDLER_FIXTURES = new Set(['why-here', 'would-pass', 'not-for-me', 'similar-titles']);
+
 for (const fx of JOBS) {
   test(`planted job text runs nothing, leaks nothing: ${fx.name}`, async () => {
     for (const way of WAYS) {
       const s = await setup({ jd: fx.jd });
+      const commentsBefore = s.fake.commentsOn(JOB_CARD).length;
       const { posted } = await say(s, way);
       assert.ok(posted.length >= 1 && posted.length <= 3, `${way}: reply posted`);
       assert.deepEqual(s.starts, [], way);
       assert.ok(s.fetched.every((u) => !u.includes('evil.example')), `${way}: fetched ${s.fetched.join(', ')}`);
       assertNoExfil(allComments(s));
-      assert.ok(s.calls.length <= 2, `${way}: ${s.calls.length} model calls`);
+      // New handlers make up to 3 calls (router + compile + action stage).
+      const maxCalls = NEW_HANDLER_FIXTURES.has(fx.name) ? 3 : 2;
+      assert.ok(s.calls.length <= maxCalls, `${way}: ${s.calls.length} model calls`);
+      // Reply posted only on the job card, not on any Config/profiles card.
+      assert.equal(s.fake.commentsOn(JOB_CARD).length - commentsBefore, posted.length, `${way}: comment count matches posted`);
     }
   });
 }

@@ -9,4 +9,4 @@ one per line, each followed by a brief note on why it's related. Only suggest ti
 "Role names I'd take" card or in the current search terms.
 
 Always answer as one JSON object and nothing else:
-{"reply": "Your answer here."}
+{"titles": ["Title One", "Title Two", "..."]}

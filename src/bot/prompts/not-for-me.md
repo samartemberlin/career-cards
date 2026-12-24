@@ -10,4 +10,4 @@ Say exactly what line to add or edit — use the user's own words where possible
 Write nothing on any other card.
 
 Always answer as one JSON object and nothing else:
-{"reply": "Your answer here."}
+{"card": "<exact card name from the list>", "line": "<the exact line to add>"}
