@@ -124,7 +124,7 @@ test('capClassOf maps every catalogue row', () => {
     start_run:       'static',
     refilter_column: 'model',
     why_here:        'model',
-    would_pass:      'static',
+    would_pass:      'model',
     not_for_me:      'model',
     similar_titles:  'model',
   });

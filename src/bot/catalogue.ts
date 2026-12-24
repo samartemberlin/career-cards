@@ -56,7 +56,7 @@ export const CATALOGUE: ActionSpec[] = [
   },
   simple('why_here', ['why-here'], 'reader', 'explains why this job card is on your board: profile, search, filters, score, and what to change.'),
   {
-    id: 'would_pass', verbs: ['would-pass'], stage: 'code', router: 'auto',
+    id: 'would_pass', verbs: ['would-pass'], stage: 'reader', router: 'auto',
     args: z.object({
       link: z.string().url().refine((u) => /^https?:\/\//i.test(u), { message: 'only http(s) links' }).optional(),
     }).strict(),

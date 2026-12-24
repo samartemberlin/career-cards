@@ -119,10 +119,11 @@ export function routerMessages(input: RouterInput): Message[] {
   if (input.filterCtx && ctx.job) {
     const fc = input.filterCtx;
     filterLines.push('=== FILTER CONTEXT ===');
-    filterLines.push(`Active profiles: ${fc.activeProfiles.join(', ') || '(none)'}`);
+    // Profile names and trace data can contain personal text — route through masking.details.
+    filterLines.push(m.details(`Active profiles: ${fc.activeProfiles.join(', ') || '(none)'}`));
     filterLines.push(`Minimum score: ${fc.minScore}`);
     if (fc.trace) {
-      filterLines.push(`Original trace — Profile: ${fc.trace.profile} | Found by: ${fc.trace.foundBy} | Passed: ${fc.trace.passed.join(', ') || '—'} | Score: ${fc.trace.score}/${fc.trace.min}`);
+      filterLines.push(m.details(`Original trace — Profile: ${fc.trace.profile} | Found by: ${fc.trace.foundBy} | Passed: ${fc.trace.passed.join(', ') || '—'} | Score: ${fc.trace.score}/10 (minimum ${fc.minScore})`));
     } else {
       filterLines.push('Original trace: not available (card predates filter traces)');
     }

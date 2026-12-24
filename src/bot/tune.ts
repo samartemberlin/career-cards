@@ -6,7 +6,7 @@ import { RULE_TEXT } from '../compile/filter.ts';
 import type { UserConfig } from '../config/schema.ts';
 import type { BoardCard } from '../trello/profiles-board.ts';
 import { cardCreatedAt, configChangesSince } from '../trello/config-changes.ts';
-import { PrivacyError, buildBotMasking } from '../privacy.ts';
+import { PrivacyError, buildBotMasking, buildScoreContext } from '../privacy.ts';
 import { callStage, JOB_ONLY_REPLY, MASKING_REPLY, QUOTA_REPLY } from './stages/call.ts';
 import { stageOpts } from './stages/handler.ts';
 import { loadPrompt, newNonce, untrusted, STAGE_LINE } from './prompt.ts';
@@ -17,13 +17,14 @@ import { ruleId, evidenceOf } from '../run/stats.ts';
 import type { Job } from '../pipeline/keys.ts';
 import { parseJobTrace, parseTitleScore } from '../trello/cards.ts';
 import { parseJobCard } from './context.ts';
+import { assertPublicUrl, BlockedUrlError } from '../net/safe-fetch.ts';
+import { jobKey } from '../pipeline/keys.ts';
+import { scoreJob } from '../pipeline/score.ts';
 
-const ReplySchema = z.object({ reply: z.string().max(REPLY_MAX) }).strict();
+/** Human-readable rule text (falls back to raw id). Shared with why.ts. */
+export const RULE_WORDS: Record<string, string> = { ...RULE_TEXT, EXPIRED: 'the application deadline has passed' };
 
 // ── helpers ───────────────────────────────────────────────────────────────────
-
-/** Human-readable rule text (falls back to raw id). */
-const RULE_WORDS: Record<string, string> = { ...RULE_TEXT, EXPIRED: 'the application deadline has passed' };
 
 /** Config card URL for the rule that caused a rejection, so the user knows what to edit. */
 export function sourceCardFor(ruleKey: string, cfg: UserConfig, profileName: string | null): { name: string; url: string } | null {
@@ -52,7 +53,7 @@ export function sourceCardFor(ruleKey: string, cfg: UserConfig, profileName: str
 }
 
 /** All Config cards the bot can suggest editing, with their names and Trello URLs. */
-function allConfigCards(cfg: UserConfig): { name: string; url: string }[] {
+export function allConfigCards(cfg: UserConfig): { name: string; url: string }[] {
   const result: { name: string; url: string }[] = [];
   const add = (cards: BoardCard[]) => {
     for (const c of cards) result.push({ name: c.ref.name, url: c.ref.url });
@@ -67,15 +68,16 @@ function allConfigCards(cfg: UserConfig): { name: string; url: string }[] {
 
 type CompileOk = { kind: 'ok'; cfg: UserConfig } & Awaited<ReturnType<typeof compileUser>>;
 type CompileFail = { kind: 'err'; cfg: UserConfig; errorText: string };
-type CompileResult = CompileOk | CompileFail;
+export type CompileResult = CompileOk | CompileFail;
 
-async function runCompile(ctx: CommandCtx): Promise<CompileResult> {
+/** Shared compile helper, used by tune.ts and why.ts. All compile errors return kind:'err'. */
+export async function runCompile(ctx: CommandCtx): Promise<CompileResult> {
   const cfg = await ctx.config();
   try {
     return { kind: 'ok', cfg, ...await compileUser(cfg, { ...stageOpts(ctx), attempts: 1 }) };
   } catch (e) {
     if (e instanceof PrivacyError) return { kind: 'err', cfg, errorText: MASKING_REPLY(e.message) };
-    if (e instanceof CompileFailed) return { kind: 'err', cfg, errorText: `I couldn't read your Profiles cards: ${e.problems[0]!.card}: ${e.problems[0]!.reason}` };
+    if (e instanceof CompileFailed) return { kind: 'err', cfg, errorText: `I couldn't read your Profiles cards just now: ${e.problems[0]!.card}: ${e.problems[0]!.reason}` };
     if (e instanceof CompileUnavailable) {
       if (e.kind === 'quota') return { kind: 'err', cfg, errorText: QUOTA_REPLY };
       return { kind: 'err', cfg, errorText: `The model's reading of your cards didn't check out (${e.reason}). Try again in a minute.` };
@@ -92,7 +94,7 @@ export async function whyHere(ctx: CommandCtx): Promise<HandlerResult> {
   if (!job) return { text: JOB_ONLY_REPLY('why-here'), uncounted: true };
 
   const result = await runCompile(ctx);
-  if (result.kind === 'err') return { text: result.errorText, uncounted: true };
+  if (result.kind === 'err') return { text: result.errorText };
   const { cfg, tracedFilter, compiled } = result;
 
   const trace = parseJobTrace(card.desc);
@@ -105,7 +107,17 @@ export async function whyHere(ctx: CommandCtx): Promise<HandlerResult> {
   const todayEv = ft.reason ? evidenceOf(ft.reason) : null;
   const expiredMsg = !ft.reason ? expiredReason({ deadline: job.deadline }, today) : null;
 
-  const changes = await configChangesSince(ctx.api, ctx.boards.profiles, cardCreatedAt(card.id)).catch(() => []);
+  // Config edit history since card creation; on failure log and report unavailable — never claim "not edited".
+  let changesSection: string;
+  try {
+    const changes = await configChangesSince(ctx.api, ctx.boards.profiles, cardCreatedAt(card.id));
+    changesSection = changes.length
+      ? `Config edited since card creation: ${changes.map((c) => `${c.card} (${c.at})`).join(', ')}`
+      : 'Config not edited since card creation.';
+  } catch (e) {
+    ctx.log(`why-here: config history unavailable: ${(e as Error).message}`);
+    changesSection = 'Config edit history unavailable (Trello API error).';
+  }
 
   // Build Config card list for the model (trusted data).
   const configCards = allConfigCards(cfg);
@@ -113,7 +125,7 @@ export async function whyHere(ctx: CommandCtx): Promise<HandlerResult> {
 
   // Source card for suggesting what to change.
   const srcCard = trace
-    ? sourceCardFor(todayRuleId ?? 'TITLE_NOT_INCLUDED', cfg, ft.profile ?? (trace ? trace.profile : null))
+    ? sourceCardFor(todayRuleId ?? 'TITLE_NOT_INCLUDED', cfg, ft.profile ?? trace.profile)
     : null;
 
   const profileNames = activeProfileNames(cfg);
@@ -122,28 +134,27 @@ export async function whyHere(ctx: CommandCtx): Promise<HandlerResult> {
   const nonce = newNonce();
   const masking = buildBotMasking({ user: cfg, profile: { rubric: result.rubric } });
 
+  // All profile / filter text goes through masking.details before reaching the model.
   const traceSection = trace
-    ? `Profile: ${trace.profile}\nFound by: ${trace.foundBy}\nPassed: ${trace.passed.join(', ') || '—'}\nScore: ${trace.score}/${trace.min} (minimum ${minScore})`
+    ? masking.details(`Profile: ${trace.profile}\nFound by: ${trace.foundBy}\nPassed: ${trace.passed.join(', ') || '—'}\nScore: ${trace.score}/10 (minimum ${minScore})`)
     : '(no filter trace — card predates filter traces; using today\'s filters)';
 
   const todaySection = ft.reason
-    ? `Today's filter: REJECTED — ${RULE_WORDS[todayRuleId!] ?? todayRuleId} (${todayRuleId}): "${todayEv}"`
+    ? masking.details(`Today's filter: REJECTED — ${RULE_WORDS[todayRuleId!] ?? todayRuleId} (${todayRuleId}): "${todayEv}"`)
     : expiredMsg
-      ? `Today's filter: EXPIRED — ${expiredMsg}`
-      : `Today's filter: ACCEPTED — profile "${ft.profile ?? '?'}", passed: ${ft.passed.join(', ') || '—'}`;
+      ? masking.details(`Today's filter: EXPIRED — ${expiredMsg}`)
+      : masking.details(`Today's filter: ACCEPTED — profile "${ft.profile ?? '?'}", passed: ${ft.passed.join(', ') || '—'}`);
 
-  const changesSection = changes.length
-    ? `Config edited since card creation: ${changes.map((c) => `${c.card} (${c.at})`).join(', ')}`
-    : 'Config not edited since card creation.';
+  const profileNamesLine = masking.details(`Active profiles: ${profileNames.join(', ') || '(none)'}`);
 
   const system = [STAGE_LINE('why-here'), loadPrompt('why-here')].join('\n');
   const user = [
     'REQUEST: Explain why this job card appeared on the board.',
     '',
-    '=== FILTER TRACE ===', masking.details(traceSection), '',
-    '=== TODAY\'S FILTERS ===', masking.details(todaySection), '',
-    changesSection, '',
-    `Active profiles: ${profileNames.join(', ') || '(none)'}`,
+    '=== FILTER TRACE ===', traceSection, '',
+    '=== TODAY\'S FILTERS ===', todaySection, '',
+    masking.details(changesSection), '',
+    profileNamesLine,
     `Minimum score: ${minScore}`,
     '',
     '=== CONFIG CARDS (trusted — these are the user\'s own Config cards, include the URL in your reply) ===',
@@ -154,7 +165,7 @@ export async function whyHere(ctx: CommandCtx): Promise<HandlerResult> {
 
   const { value } = await callStage(
     [{ role: 'system', content: system }, { role: 'user', content: user }],
-    ReplySchema,
+    z.object({ reply: z.string().max(REPLY_MAX) }).strict(),
     stageOpts(ctx),
   );
 
@@ -164,21 +175,21 @@ export async function whyHere(ctx: CommandCtx): Promise<HandlerResult> {
 
 // ── would_pass ───────────────────────────────────────────────────────────────
 
+/** Lists where refilter never touches cards; would_pass says so rather than simulating a move. */
+const REFILTER_SKIP_LISTS = new Set(['Applied', 'Interview', 'Rejected', 'Closed']);
+
 export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promise<HandlerResult> {
   const card = await ctx.api.card(ctx.action.cardId);
 
   const result = await runCompile(ctx);
-  if (result.kind === 'err') return { text: result.errorText, uncounted: true };
-  const { cfg, tracedFilter } = result;
+  if (result.kind === 'err') return { text: result.errorText };
+  const { cfg, tracedFilter, rubric } = result;
   const today = isoDateIn(ctx.now, cfg.settings.timezone);
   const minScore = cfg.settings.min_score;
 
-  let jobForFilter: Job & { scoreForDisplay?: number };
+  let jobForFilter: Job;
 
   if (args.link) {
-    // Fetch job from link.
-    const { assertPublicUrl, BlockedUrlError } = await import('../net/safe-fetch.ts');
-    const { jobKey } = await import('../pipeline/keys.ts');
     try {
       await assertPublicUrl(args.link, ctx.net.urlGuard);
     } catch (e) {
@@ -197,16 +208,19 @@ export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promi
       ...(fetched.meta.employment_type ? { employment_type: fetched.meta.employment_type } : {}),
     };
   } else {
-    // Use the current card.
+    // Warn if the card is in a list refilter skips.
+    const listName = card.list.name;
+    if (REFILTER_SKIP_LISTS.has(listName)) {
+      return {
+        text: `Refilter never touches cards in ${listName}; this card won't move regardless of the filters.`,
+      };
+    }
     const job = parseJobCard(card.name, card.desc);
     if (!job) return { text: JOB_ONLY_REPLY('would-pass'), uncounted: true };
-    const trace = parseJobTrace(card.desc);
-    const storedScore = parseTitleScore(card.name) ?? trace?.score;
     jobForFilter = {
       key: job.key, url: job.url, jd: job.jd, company: job.company, title: job.title,
       ...(job.location ? { location: job.location } : {}),
       ...(job.deadline ? { deadline: job.deadline } : {}),
-      scoreForDisplay: storedScore,
     };
   }
 
@@ -222,30 +236,50 @@ export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promi
     return {
       text: `Would move to Irrelevant: ${ruleText} (\`${id}\`): "${ev}"${cardNote}.`,
       links: srcCard ? [srcCard.url] : [],
-      uncounted: true,
     };
   }
 
   if (expiredMsg) {
-    return { text: `Would move to Irrelevant: the application deadline has passed (\`EXPIRED\`): "${expiredReason(jobForFilter, today)!}".`, uncounted: true };
+    return { text: `Would move to Irrelevant: the application deadline has passed (\`EXPIRED\`): "${expiredMsg}".` };
   }
 
-  // Passes filter — check score.
-  const { scoreForDisplay: storedScore } = jobForFilter;
-  if (storedScore !== undefined) {
-    if (storedScore < minScore) {
-      return { text: `Would move to Irrelevant: score ${storedScore}/10 is below your minimum of ${minScore}.`, uncounted: true };
-    }
-    const profile = ft.profile ?? '?';
-    return { text: `Would stay: passed all filters (profile "${profile}"), score ${storedScore}/10 (minimum ${minScore}).`, uncounted: true };
+  // Passes filter — re-score with the current rubric, as refilter would.
+  const { llm, signal, log, call } = stageOpts(ctx);
+  let scoreCtx;
+  try {
+    scoreCtx = buildScoreContext({ user: cfg, profile: { rubric }, llm, translateTitle: false });
+  } catch (e) {
+    if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message) };
+    throw e;
   }
 
-  // No stored score and no link fetch with scoring — just report filter pass.
+  let score: number;
+  try {
+    const r = await scoreJob(scoreCtx, jobForFilter, { ...call, signal });
+    score = r.score;
+  } catch {
+    return {
+      text: `Passes all filters (profile "${ft.profile ?? '?'}"); could not re-score right now. If the score is below ${minScore} it would move to Irrelevant.`,
+    };
+  }
+
   const profile = ft.profile ?? '?';
-  return { text: `Would pass the filters (profile "${profile}"); score not recalculated. If the score is below ${minScore} it would move to Irrelevant.`, uncounted: true };
+  if (score < minScore) {
+    return { text: `Would move to Irrelevant: score ${score}/10 is below your minimum of ${minScore} (profile "${profile}").` };
+  }
+  return { text: `Would stay: passed all filters (profile "${profile}"), score ${score}/10 (minimum ${minScore}).` };
 }
 
 // ── not_for_me ───────────────────────────────────────────────────────────────
+
+/** Schema the model fills: just the card key (from a closed enum) and the line to add. Code writes the reply. */
+function notForMeSchema(configCards: { name: string; url: string }[]) {
+  const names = configCards.map((c) => c.name) as [string, ...string[]];
+  return z.object({
+    card: z.enum(names),
+    line: z.string().min(1).max(300),
+  }).strict();
+}
 
 export async function notForMe(ctx: CommandCtx, args: { reason: string }): Promise<HandlerResult> {
   const card = await ctx.api.card(ctx.action.cardId);
@@ -253,10 +287,12 @@ export async function notForMe(ctx: CommandCtx, args: { reason: string }): Promi
   if (!job) return { text: JOB_ONLY_REPLY('not-for-me'), uncounted: true };
 
   const result = await runCompile(ctx);
-  if (result.kind === 'err') return { text: result.errorText, uncounted: true };
+  if (result.kind === 'err') return { text: result.errorText };
   const { cfg } = result;
 
   const configCards = allConfigCards(cfg);
+  if (configCards.length === 0) return { text: "No Config cards found. Set up your Profiles board first.", uncounted: true };
+
   const cardList = configCards.map((c) => `- "${c.name}": ${c.url}`).join('\n');
 
   const nonce = newNonce();
@@ -267,29 +303,35 @@ export async function notForMe(ctx: CommandCtx, args: { reason: string }): Promi
     `User's reason: ${masking.details(args.reason)}`,
     `Job: ${masking.details(`${job.title} at ${job.company}`)}`,
     '',
-    '=== CONFIG CARDS (include the matching card\'s URL in your reply) ===',
+    '=== CONFIG CARDS (name the card exactly as listed) ===',
     cardList,
     '',
     untrusted('JOB_DETAILS', masking.details(job.jd.slice(0, 500)), nonce),
   ].join('\n');
 
+  const schema = notForMeSchema(configCards);
   const { value } = await callStage(
     [{ role: 'system', content: system }, { role: 'user', content: user }],
-    ReplySchema,
+    schema,
     stageOpts(ctx),
   );
 
-  return { text: value.reply.trim(), links: configCards.map((c) => c.url) };
+  // Code builds the reply: exact card name with its link.
+  const matchedCard = configCards.find((c) => c.name === value.card);
+  if (!matchedCard) return { text: "The model named an unexpected Config card — please try again.", uncounted: true };
+
+  const reply = `Add this line to "${matchedCard.name}" [link 1]:\n\n> ${value.line}`;
+  return { text: reply, links: [matchedCard.url] };
 }
 
 // ── similar_titles ────────────────────────────────────────────────────────────
 
 export async function similarTitles(ctx: CommandCtx): Promise<HandlerResult> {
   const result = await runCompile(ctx);
-  if (result.kind === 'err') return { text: result.errorText, uncounted: true };
+  if (result.kind === 'err') return { text: result.errorText };
   const { cfg, compiled } = result;
 
-  // Gather current roles and search terms.
+  // Gather current roles and search terms (may contain personal data: mask before sending).
   const profileNames = activeProfileNames(cfg);
   const activeProfData = compiled.profiles.filter((p) =>
     profileNames.some((n) => n.toLowerCase() === p.name.toLowerCase())
@@ -297,7 +339,7 @@ export async function similarTitles(ctx: CommandCtx): Promise<HandlerResult> {
   const titleInclude = activeProfData.flatMap((p) => p.title_include);
   const searchTerms = activeProfData.flatMap((p) => p.search_terms);
 
-  // Role names card text from first active profile.
+  // Role names card text from first active profile (may contain personal text).
   const rolesText = cfg.board.profiles
     .filter((p) => p.active)
     .flatMap((p) => p.cards)
@@ -307,17 +349,42 @@ export async function similarTitles(ctx: CommandCtx): Promise<HandlerResult> {
 
   const system = [STAGE_LINE('similar-titles'), loadPrompt('similar-titles')].join('\n');
   const user = [
-    `Current search terms: ${searchTerms.join(', ') || '(none)'}`,
-    `Current included role names: ${titleInclude.join(', ') || '(none)'}`,
+    `Current search terms: ${masking.details(searchTerms.join(', ') || '(none)')}`,
+    `Current included role names: ${masking.details(titleInclude.join(', ') || '(none)')}`,
     '',
-    `Role names I'd take (card text):\n${rolesText || '(empty)'}`,
+    `Role names I'd take (card text):\n${masking.details(rolesText || '(empty)')}`,
   ].join('\n');
+
+  // Schema: model returns candidate titles; code filters out already-present titles (case-insensitive).
+  const SimilarTitlesSchema = z.object({
+    titles: z.array(z.string().min(1).max(100)).min(1).max(10),
+  }).strict();
 
   const { value } = await callStage(
     [{ role: 'system', content: system }, { role: 'user', content: user }],
-    ReplySchema,
+    SimilarTitlesSchema,
     stageOpts(ctx),
   );
 
-  return { text: value.reply.trim() };
+  // Dedupe: drop titles already in role names or search terms (case-insensitive).
+  const existing = new Set([...titleInclude, ...searchTerms].map((t) => t.toLowerCase()));
+  const rolesLower = new Set(rolesText.split('\n').map((l) => l.replace(/^[-*]\s*/, '').trim().toLowerCase()).filter(Boolean));
+  const novel = value.titles.filter((t) => {
+    const lower = t.toLowerCase();
+    return !existing.has(lower) && !rolesLower.has(lower);
+  });
+
+  if (!novel.length) {
+    return { text: "All the suggested titles are already in your Role names or search terms." };
+  }
+
+  const rolesCard = cfg.board.profiles
+    .filter((p) => p.active)
+    .flatMap((p) => p.cards)
+    .find((c) => c.key === 'roles');
+
+  const link = rolesCard?.ref.url;
+  const cardRef = link ? ' to "Role names I\'d take" [link 1]' : ' to "Role names I\'d take"';
+  const reply = `Add these titles${cardRef}:\n\n${novel.map((t) => `- ${t}`).join('\n')}`;
+  return { text: reply, ...(link ? { links: [link] } : {}) };
 }

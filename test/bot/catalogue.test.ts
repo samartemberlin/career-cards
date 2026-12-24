@@ -11,7 +11,7 @@ test('catalogue has exactly the spec rows', () => {
     ['start_run', 'run', 'code', 'auto'],
     ['refilter_column', 'refilter', 'reader', 'auto'],
     ['why_here', 'why-here', 'reader', 'auto'],
-    ['would_pass', 'would-pass', 'code', 'auto'],
+    ['would_pass', 'would-pass', 'reader', 'auto'],
     ['not_for_me', 'not-for-me', 'reader', 'auto'],
     ['similar_titles', 'similar-titles', 'reader', 'auto'],
   ]);
