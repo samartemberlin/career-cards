@@ -583,7 +583,8 @@ test('below-min job: card written to Irrelevant with refilter marker comment, co
   t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
   const out = await run(t.deps);
   assert.equal(out.state, 'ok');
-  assert.equal(out.stats.scoreBelowMin, 1, 'one below-min job');
+  assert.equal(out.stats.scoreBelowMin, 1, 'one below-min job written');
+  assert.deepEqual(out.stats.belowMin, { created: 1, failed: 0 }, 'belowMin write outcome');
   assert.equal(out.stats.rejectedPost, 0, 'below-min does not count as rejectedPost');
   // Irrelevant list is created by ensureJobLists and contains the below-min card
   const irrelevantCards = await columnCards(t, 'Irrelevant');
@@ -598,6 +599,66 @@ test('below-min job: card written to Irrelevant with refilter marker comment, co
   assert.ok(comments[0]!.includes('SCORE_BELOW_MIN'), 'comment includes SCORE_BELOW_MIN');
   assert.ok(comments[0]!.includes('2/10'), 'comment includes the score');
   assert.ok(comments[0]!.includes('\n[‌](https://career-cards.invalid/refilter/'), 'comment has invisible machine link');
+});
+
+test('below-min marker comment: retried once; if first attempt fails and second succeeds, card is counted', async () => {
+  const t = await setup({ rows: [row(1)], score: () => 2 });
+  t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
+  // Fail the first comment POST to any card's actions/comments endpoint, succeed on retry.
+  t.fake.failNext('POST', /\/actions\/comments$/, 500, 1);
+  const out = await run(t.deps);
+  assert.equal(out.state, 'ok');
+  assert.equal(out.stats.scoreBelowMin, 1, 'card counted after retry succeeds');
+  assert.deepEqual(out.stats.belowMin, { created: 1, failed: 0 });
+  const irrelevantCards = await columnCards(t, 'Irrelevant');
+  assert.equal(irrelevantCards.length, 1, 'card is in Irrelevant');
+  assert.ok(t.fake.commentsOn(irrelevantCards[0]!.id).length === 1, 'comment written on retry');
+  assert.ok(out.stats.warnings.every((w) => !w.includes('comment failed')), 'no warning when retry succeeds');
+});
+
+test('below-min marker comment: both attempts fail → card archived, warning pushed, scoreBelowMin=0', async () => {
+  const t = await setup({ rows: [row(1)], score: () => 2 });
+  t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
+  // Fail both comment POST attempts.
+  t.fake.failNext('POST', /\/actions\/comments$/, 500, 2);
+  const out = await run(t.deps);
+  assert.equal(out.state, 'ok');
+  assert.equal(out.stats.scoreBelowMin, 0, 'failed card not counted');
+  assert.deepEqual(out.stats.belowMin, { created: 0, failed: 1 });
+  // The card was archived: no open cards in Irrelevant.
+  const openIrrelevant = await columnCards(t, 'Irrelevant');
+  assert.equal(openIrrelevant.length, 0, 'no open cards in Irrelevant — card was archived');
+  // Warning pushed
+  assert.ok(out.stats.warnings.some((w) => w.includes('marker comment failed')), 'warning includes "marker comment failed"');
+});
+
+test('below-min cards skipped when ensureJobLists fails; warning and failed count recorded', async () => {
+  const t = await setup({ rows: [row(1), row(2)], score: (k) => (k === 'test:row-1' ? 2 : 8) });
+  t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
+  // Fail the POST that creates lists (ensureJobLists calls POST /boards/{id}/lists)
+  t.fake.failNext('POST', /\/lists$/, 500, 1);
+  const out = await run(t.deps);
+  assert.equal(out.state, 'ok');
+  assert.equal(out.stats.scoreBelowMin, 0, 'no below-min cards counted when ensureJobLists fails');
+  assert.equal(out.stats.belowMin.failed, 1, 'one failure recorded');
+  assert.ok(out.stats.warnings.some((w) => w.includes('below-min')), 'warning pushed for below-min skip');
+  // The above-min card is still written
+  const runCards = await columnCards(t, COLUMN);
+  assert.ok(runCards.some((c) => !isRunSummaryTitle(c.name)), 'above-min job card is still written');
+});
+
+test('below-min cards skipped when run column creation fails; warning and failed count recorded', async () => {
+  const t = await setup({ rows: [row(1), row(2)], score: (k) => (k === 'test:row-1' ? 2 : 8) });
+  t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
+  // Pre-seed the Irrelevant list so ensureJobLists finds it and skips the POST.
+  // The only POST /lists that follows is writeRunColumn creating the run column → fail it.
+  t.fake.addListToBoard(t.boards.jobs, 'Irrelevant');
+  t.fake.failNext('POST', /\/lists$/, 500, 1);
+  const out = await run(t.deps);
+  // Run column fails → onBeforeSummary never runs → below-min cards not written
+  assert.equal(out.stats.scoreBelowMin, 0, 'no below-min cards when run column fails');
+  assert.equal(out.stats.belowMin.failed, 1, 'one failure recorded');
+  assert.ok(out.stats.warnings.some((w) => w.includes('below-min') && w.includes('column')), 'warning mentions column failure');
 });
 
 test('below-min card: second run treats key as known and skips it', async () => {

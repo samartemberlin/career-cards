@@ -691,6 +691,14 @@ export class FakeTrello {
 
   // ── test helpers ───────────────────────────────────────────────────────────
 
+  /** Add a single list to boardId without touching other lists. Returns the new list's id. */
+  addListToBoard(boardId: string, name: string): string {
+    const id = this._genId();
+    this._lists.set(id, { id, name, closed: false, pos: this._genPos(), idBoard: boardId });
+    this._addToBoard('list', boardId, id);
+    return id;
+  }
+
   /** Add n cards to listId. make(i) returns the name and desc for index i. */
   addCards(listId: string, n: number, make: (i: number) => { name: string; desc: string }): void {
     const list = this._lists.get(listId);

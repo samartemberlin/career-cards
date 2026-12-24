@@ -61,8 +61,10 @@ export function runColumnPos(lists: TList[]): number | 'bottom' {
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** Creates the run column: the summary card, then one card per job in the given order (callers pass best first).
- *  No jobs, no column (unless createIfEmpty). A failed job card is logged and counted; scope-guard errors are rethrown. */
+/** Creates the run column: job cards first (best first), then an optional pre-summary callback, then the summary card.
+ *  The summary is written last at pos:'top' so it appears first in the column; this lets the summary card reflect
+ *  counts that the callback updates (e.g. below-min Irrelevant writes). No jobs and no createIfEmpty → no column.
+ *  A failed job card is logged and counted; scope-guard errors are rethrown. */
 export async function writeRunColumn(
   api: BotApi,
   o: {
@@ -76,25 +78,14 @@ export async function writeRunColumn(
     log: (s: string) => void;
     /** Create the column even when jobs is empty (e.g. when below-min cards need a column id as origin). */
     createIfEmpty?: boolean;
+    /** Called after job cards are written, before the summary card. Use to write cards to other lists
+     *  whose counts should appear in the summary. Must handle its own non-guard errors internally. */
+    onBeforeSummary?: (listId: string) => Promise<void>;
   },
 ): Promise<{ listId: string | null; created: number; failed: number; summary: boolean }> {
   if (o.jobs.length === 0 && !o.createIfEmpty) return { listId: null, created: 0, failed: 0, summary: false };
 
   const list = await api.createList(o.board, o.name, runColumnPos(await api.lists(o.board, 'open')));
-
-  let summary = false;
-  try {
-    await api.createCard({
-      idList: list.id,
-      name: summaryTitle(o.stats),
-      desc: summaryDesc(o.stats, o.redact ?? ((t) => t)),
-      pos: 'bottom',
-    });
-    summary = true;
-  } catch (e) {
-    if (isGuardError(e)) throw e;
-    o.log(`summary card for ${o.name} failed: ${message(e)}`);
-  }
 
   const colour = new Map((o.labels ?? []).map((l) => [l.name, l.color]));
   const resolve = createLabelResolver(api, o.board, o.log);
@@ -113,6 +104,24 @@ export async function writeRunColumn(
       failed++;
     }
   }
+
+  if (o.onBeforeSummary) await o.onBeforeSummary(list.id);
+
+  // Summary is written last at pos:'top' so it appears first in the list (above job cards).
+  let summary = false;
+  try {
+    await api.createCard({
+      idList: list.id,
+      name: summaryTitle(o.stats),
+      desc: summaryDesc(o.stats, o.redact ?? ((t) => t)),
+      pos: 'top',
+    });
+    summary = true;
+  } catch (e) {
+    if (isGuardError(e)) throw e;
+    o.log(`summary card for ${o.name} failed: ${message(e)}`);
+  }
+
   return { listId: list.id, created, failed, summary };
 }
 
