@@ -616,20 +616,26 @@ test('below-min marker comment: retried once; if first attempt fails and second 
   assert.ok(out.stats.warnings.every((w) => !w.includes('comment failed')), 'no warning when retry succeeds');
 });
 
-test('below-min marker comment: both attempts fail → card archived, warning pushed, scoreBelowMin=0', async () => {
+test('below-min marker comment: both attempts fail → card stays open in Irrelevant, warning names it, key known on second run', async () => {
   const t = await setup({ rows: [row(1)], score: () => 2 });
   t.fake.setCardDesc(t.settingsCard, '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\n```');
   // Fail both comment POST attempts.
   t.fake.failNext('POST', /\/actions\/comments$/, 500, 2);
   const out = await run(t.deps);
   assert.equal(out.state, 'ok');
-  assert.equal(out.stats.scoreBelowMin, 0, 'failed card not counted');
+  assert.equal(out.stats.scoreBelowMin, 0, 'unmarked card not counted in below-min written');
   assert.deepEqual(out.stats.belowMin, { created: 0, failed: 1 });
-  // The card was archived: no open cards in Irrelevant.
+  // The card stays open in Irrelevant (not archived), so the user can see it.
   const openIrrelevant = await columnCards(t, 'Irrelevant');
-  assert.equal(openIrrelevant.length, 0, 'no open cards in Irrelevant — card was archived');
-  // Warning pushed
-  assert.ok(out.stats.warnings.some((w) => w.includes('marker comment failed')), 'warning includes "marker comment failed"');
+  assert.equal(openIrrelevant.length, 1, 'card stays open in Irrelevant — not archived');
+  // Warning names the card (title + link).
+  const warn = out.stats.warnings.find((w) => w.includes('without refilter marker'));
+  assert.ok(warn, 'warning pushed for unmarked card');
+  assert.ok(warn!.includes(openIrrelevant[0]!.name), 'warning names the card');
+  // Second run: key is known (card is still in Irrelevant with the job key in desc).
+  const out2 = await run(t.deps);
+  assert.equal(out2.stats.scoreBelowMin, 0, 'key is known in second run — job not re-scored');
+  assert.ok(out2.stats.known >= 1, 'row-1 counted as known in second run');
 });
 
 test('below-min cards skipped when ensureJobLists fails; warning and failed count recorded', async () => {

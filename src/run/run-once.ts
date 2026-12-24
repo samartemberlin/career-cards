@@ -364,11 +364,12 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
             // Write below-min jobs to Irrelevant; the summary card is created after this returns,
             // so stats.scoreBelowMin and stats.belowMin reflect the actual write outcomes.
             stats.scoreBelowMin = 0;
+            const unmarkedCards: string[] = [];
             for (const job of belowMin) {
               try {
                 const card = await createJobCard(api, { listId: irrelevantListId!, job, labelIds: [], log });
-                // Retry the marker comment once; if it still fails, archive the card so the job
-                // comes back in the next run, and record a warning.
+                // Retry the marker comment once; on double failure leave the card visible in Irrelevant
+                // so the user can see it and the job key stays known for dedup.
                 let commentFailed = false;
                 for (let attempt = 0; attempt < 2; attempt++) {
                   try {
@@ -381,13 +382,8 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
                   }
                 }
                 if (commentFailed) {
-                  try { await api.archiveCard(card.id); } catch (ae) {
-                    if (isGuardError(ae)) throw ae;
-                    log(`archiving card ${card.id} after comment failure: ${firstLine(message(ae))}`);
-                  }
-                  const warn = `below-min card for ${job.key}: marker comment failed, card archived`;
-                  stats.warnings.push(warn);
-                  log(warn);
+                  log(`below-min card for ${job.key}: marker comment failed — card left in Irrelevant at ${card.shortUrl}`);
+                  unmarkedCards.push(`${card.name} (${card.shortUrl})`);
                   stats.belowMin.failed++;
                 } else {
                   stats.scoreBelowMin++;
@@ -395,14 +391,16 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
                 }
               } catch (e) {
                 if (isGuardError(e)) throw e;
-                const warn = `below-min card for ${job.key} failed`;
-                log(`${warn}: ${firstLine(message(e))}`);
-                stats.warnings.push(warn);
+                log(`below-min card for ${job.key} failed: ${firstLine(message(e))}`);
                 stats.belowMin.failed++;
               }
             }
-            if (stats.belowMin.failed > 0) {
-              stats.warnings.push(`${stats.belowMin.failed} below-min card(s) could not be written or marked`);
+            if (unmarkedCards.length > 0) {
+              stats.warnings.push(`${unmarkedCards.length} below-min card(s) written without refilter marker: ${unmarkedCards.join(', ')}`);
+            }
+            const creationFailed = stats.belowMin.failed - unmarkedCards.length;
+            if (creationFailed > 0) {
+              stats.warnings.push(`${creationFailed} below-min card(s) could not be written (see log)`);
             }
           } : undefined,
         });
