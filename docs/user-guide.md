@@ -21,7 +21,7 @@ the minimum score; its **Runs** list shows whether each run worked.
 | Interview | you were invited to any next stage | you |
 | Rejected | they said no after you applied | you |
 | Closed | the posting stopped taking applications before you applied | the bot, when it checks |
-| Irrelevant | no longer fits your Config | the bot, when you refilter |
+| Irrelevant | no longer fits your Config, or scored below your minimum | the bot — below-min jobs on each run; other jobs when you refilter |
 
 Every card that ever enters **To apply** gets the **Interesting** label, and keeps it wherever it goes next, so later
 you can still see which jobs you wanted, even ones you were too late for.
@@ -35,8 +35,7 @@ This is a Trello automation rule you set up once (the bot can't create it):
 Cards already past To apply don't get it retroactively; add it by hand once. The rule runs only when a card enters To
 apply, well within the free plan's 250 automation runs a month.
 
-The `ℹ️ Run · 252 new · 1907 filtered · 120 deferred` card says: 252 cards written, 1907 jobs filtered out, 120 good
-candidates not reached this time (the card says why).
+The `ℹ️ Run · 252 new · 1907 filtered · 120 deferred · 3 below min` card says: 252 cards written, 1907 jobs filtered out, 120 good candidates not reached this time (the card says why), 3 jobs scored below minimum and placed in Irrelevant.
 
 ## Talking to the bot
 
@@ -71,8 +70,7 @@ A typical loop: ask *why do I see this card?* or say *not for me, …* → edit 
 
 ### Anything else
 
-Ask anything about a card, your Config, your filters or a run: `/bot what does deferred mean?`. The bot answers but
-never changes anything for a question. `/bot help` shows example sentences.
+Ask anything about a card, your Config, your filters or a run: `/bot what does deferred mean?`. The bot answers without changing anything, with one exception: `/bot is this still open?` moves a card to Closed if the posting has closed. `/bot help` shows example sentences.
 
 ## What the bot won't do
 

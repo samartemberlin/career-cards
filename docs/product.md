@@ -47,15 +47,15 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 1. A Trello automation rule POSTs to `/trigger/run` at the user's chosen time; `serve` starts `run`.
 2. `run` takes the run lock (a held lock exits without running), validates config cards, compiles the Profiles cards (a card it cannot use stops the run, naming the card), loads every job key on the Jobs board.
 3. Scan, drop known keys, filter, fetch descriptions, filter again, extract facts, score up to the cap.
-4. Create a column named by start time: summary card, then job cards best first.
-5. Archive the cards of run columns the user archived. Write one status card, `✅` or `❌`, on top of System › Runs.
-6. Jobs not scored (quota, cap) get no card and are picked up next run.
+4. Check whether jobs already on the board are still live (`refresh`); closed postings move to Closed.
+5. Create a column named by start time: summary card, then job cards best first. Jobs at or above `min_score` go in the column; below-minimum jobs go directly to Irrelevant with a refilter marker.
+6. Archive the cards of run columns the user archived. Write one status card, `✅` or `❌`, on top of System › Runs.
+7. Jobs not scored (quota, cap) get no card and are picked up next run.
 
 **`/bot` command**
 1. The user comments `/bot <verb> [args]` or a question on any of their three boards. The keyword is `bot_keyword` in Settings and starts with `/`; `@<bot username>` also works.
 2. The gate drops unsigned, foreign, repeated or non-member comments silently; over-cap ones get a one-line refusal.
-3. A known verb runs its action; anything else goes to the router, which answers, asks, or picks one action.
-4. Actions marked `confirm` wait for `/bot yes`: 24 h at most, and any later bot reply on the card closes the proposal. The reply is posted as a comment.
+3. A known verb runs its action; anything else goes to the router, which answers or picks one action. The reply is posted as a comment.
 
 **Onboarding**
 1. Create a private repo from `samartemberlin/career-cards-template` and configure it ([template/README.md](../template/README.md)).

@@ -11,10 +11,10 @@ new scan, and without losing jobs for good.
 ## Goals and non-goals
 
 - **Goal:** one `/bot refilter` command applies the *current* Profiles board to every open run column and To apply.
-  Cards that no longer match move to Irrelevant. Cards moved to Irrelevant by this bot come back when the new rules
-  accept them.
+  Cards that no longer match move to Irrelevant. Cards moved to Irrelevant by this bot (or placed there as below-min by
+  the run) come back when the new rules accept them.
 - **Goal:** nothing is lost. Irrelevant is a Trello list; the user can see and move cards back any time.
-- **Non-goal:** new jobs. The command never scans the web; a column never gains a job it did not have.
+- **Non-goal:** new jobs. The command never scans the web.
 - **Anti-goal:** touch a card the user moved or archived by hand, or one in Applied/Interview/Rejected/Closed.
 
 ## Behaviour
@@ -28,18 +28,25 @@ type (which cards don't carry) never apply and never reject. Text rules see the 
 shorter than the original posting.
 
 **Move-out (to Irrelevant):** a card whose location, text, or company fails the filter, or whose score is below
-`min_score`, gets a comment `career-cards: moved to Irrelevant by refilter · RULE: "evidence"` (posted before the
-move) and is moved to Irrelevant. The comment's machine line `career-cards-refilter: from=<listId>` records the
-origin list.
+`min_score`, gets a comment posted before the move:
+```
+career-cards: moved to Irrelevant by refilter · RULE: "evidence"
+[‌](https://career-cards.invalid/refilter/<originListId>)
+```
+The invisible ZWNJ link's URL encodes the origin list id.
+
+The nightly run also places below-min jobs directly in Irrelevant with the same marker, so refilter can restore them if the minimum score is later lowered.
 
 **Move-back (from Irrelevant):** a card in Irrelevant is restored to its origin list when all of these hold:
 1. Its newest bot refilter comment is a move-to-Irrelevant marker.
 2. The most recent list-change action into Irrelevant was by the bot, after that marker.
-3. The card now passes the filter *and* scores at or above `min_score`.
-4. The origin list (`from=<listId>`) is still open (not archived).
+3. The card now passes the filter *and* scores at or above `min_score` (see re-score rule below).
+4. The origin list (from the marker URL) is still open (not archived).
 5. A re-read right before moving confirms the card is still in Irrelevant and not archived.
 
-A comment `career-cards: moved back by refilter · passes your Config again` is posted before the move.
+The move happens first; the comment `career-cards: moved back by refilter · passes your Config again` is posted after.
+
+**Re-score rule:** refilter calls the LLM for a card only if a Config card on the Profiles board was edited after the card was created (for pass items) or after the card was last moved by refilter (for Irrelevant candidates). If no Config card was edited since then, the stored score stands. This prevents 3↔4 wobble when nothing changed, and makes reruns cheap — already-current cards cost nothing.
 
 **Never touched:** archived cards, cards the user moved after the bot (the most recent list-change into Irrelevant is
 by the user, not the bot), cards whose origin list is archived, and cards in Applied/Interview/Rejected/Closed.
@@ -53,8 +60,7 @@ many planned moves were not done and asks the user to run refilter again.
 
 ## State
 
-The only state outside Trello is the marker comment on each card. The marker carries the origin list id; `parseMoveMarkerOrigin` extracts it. `movedToIrrelevantByBot` double-checks both the comment and the action history
-to guard against a user manually moving a card while a bot marker exists.
+The only state outside Trello is the marker comment on each card. The marker's invisible ZWNJ link `[‌](https://career-cards.invalid/refilter/<listId>)` carries the origin list id; `parseMoveMarkerOrigin` extracts it. `movedToIrrelevantByBot` double-checks both the comment and the action history to guard against a user manually moving a card while a bot marker exists.
 
 ## Decisions
 

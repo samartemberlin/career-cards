@@ -167,6 +167,8 @@ Built in nine PRs on branch `bot-actions` (#108–#115 plus this docs PR).
 
 **Built as designed:** filter trace on new cards (head lines); `why-here`, `would-pass`, `not-for-me`, `similar-titles`, `explain_filter` (`why <link>`); `refresh`/`check` (liveness); `run`, `last`, `refilter`; router dispatches plain-word requests; `help` shows example sentences; below-minimum jobs become cards directly in Irrelevant; refilter returns them when they pass again; reply marker hidden with ZWNJ link (#112).
 
+**Changed from design:** refilter re-scores a card only when a Config card was edited since the card was created or last moved by refilter; unchanged cards keep their stored score. This makes reruns cheap and prevents 3↔4 wobble. The spec's "asking again continues" promise is now true: a rerun picks up where the last stopped, with already-current cards costing nothing. refresh checks To apply first, then run columns oldest-first.
+
 **Dropped from design:** `cv`, `needs`, `company`, `feedback` application commands; `yes`/`no` confirmation step. `check` is liveness only (no score report on the card). Side-effect actions run only when the user's words are an instruction, not a question.
 
-**Edge case added:** when the marker comment fails twice on an Irrelevant card, the card stays visible and a warning names it; `refilter` cannot restore it.
+**Edge case added:** when the marker comment fails twice on an Irrelevant card, the card stays visible and a warning names it; `refilter` cannot restore it. If a bot-placed Irrelevant card has an unreadable marker, the reply mentions it in an aggregate line.
