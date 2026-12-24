@@ -246,7 +246,7 @@ test('a router-picked handler that throws gives the constant failure line', asyn
 
 test('auto action: router picks start_run, it runs at once; no proposal', async () => {
   const s = await setup(routed({ id: 'start_run', args: {} }));
-  const { a, posted } = await say(s, '@samplebot could you look for new jobs now?');
+  const { a, posted } = await say(s, '@samplebot start a new run');
   assert.deepEqual(s.starts, ['manual']);
   assert.equal(posted.length, 1);
   assert.equal(body(posted[0]!), 'Run started. Its status card will appear on top of System › Runs.');

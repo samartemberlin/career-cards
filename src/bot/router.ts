@@ -15,6 +15,19 @@ import { botRubric } from '../run/profiles.ts';
 import { commandText } from './command.ts';
 import type { Trigger } from './command.ts';
 
+const QUESTION_STARTERS = new Set([
+  'what', 'why', 'when', 'where', 'who', 'which', 'how',
+  'would', 'will', 'could', 'can', 'should',
+  'does', 'do', 'did', 'is', 'are', 'was', 'were', 'has', 'have',
+]);
+
+/** A request is a question when it contains '?' or its first word is an interrogative or auxiliary verb. */
+export function isQuestion(request: string): boolean {
+  if (request.includes('?')) return true;
+  const first = /^\s*(\S+)/.exec(request)?.[1]?.toLowerCase().replace(/[^a-z]/g, '');
+  return first !== undefined && QUESTION_STARTERS.has(first);
+}
+
 export const SORRY_REPLY = (): string => {
   const verbs = CATALOGUE.filter((s) => HANDLERS[s.id]).map((s) => s.verbs[0]);
   return [
@@ -60,7 +73,8 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
 
   // Side-effect actions (start_run, refresh_board, refilter_column) only run when the user's own words ask for them.
   // Planted job text that talks the gullible model into picking one is refused with a shortcut hint.
-  if (spec.covers && !spec.covers.test(request)) {
+  // Questions are always refused — "would this card stay if I refilter?" is not a refilter command.
+  if (spec.covers && (!spec.covers.test(request) || isQuestion(request))) {
     ctx.log(`router covers mismatch on ${ctx.action.id}: ${spec.id}`);
     return { text: `To do that, write \`${t.keyword} ${spec.verbs[0]!}\`.` };
   }
