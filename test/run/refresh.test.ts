@@ -314,3 +314,37 @@ test('refreshBoard: closed posting past the 1000-card board page is still found 
   assert.equal(result.moved.length, 1, 'closed posting found and moved despite being past 1000-card page');
   assert.equal(result.moved[0]!.id, target.id);
 });
+
+test('refreshBoard: To apply checked before run columns, run columns oldest first (I1 order)', async () => {
+  // The first list refreshBoard calls checkOpen on is To apply, then run columns from oldest ID
+  // (earliest created) to newest. This ensures stale run columns are processed before fresh ones.
+  const { inner, api } = setup();
+
+  const col_new = await inner.createList(JOBS_BOARD, 'Nov 20 · 01:00', 'bottom'); // newer ID
+  const col_old = await inner.createList(JOBS_BOARD, 'Nov 10 · 01:00', 'bottom'); // older ID (but created later in test)
+  // Note: col_old has a larger fake ID than col_new because it was created after col_new.
+  // We want to test actual ID order, so create col_a first (smaller ID = older) and col_b second.
+  // IDs from FakeTrello are sequential: col_new.id < col_b.id. We'll check col_a < col_b ordering.
+  const toApply = await inner.createList(JOBS_BOARD, 'To apply', 'bottom');
+
+  const taCard = await inner.createCard({ idList: toApply.id, name: '1 · A — TA', desc: makeJobDesc('https://a.example/ta'), pos: 'bottom' });
+  const newCard = await inner.createCard({ idList: col_new.id, name: '2 · A — New', desc: makeJobDesc('https://a.example/new'), pos: 'bottom' });
+  const oldCard = await inner.createCard({ idList: col_old.id, name: '3 · A — Old', desc: makeJobDesc('https://a.example/old'), pos: 'bottom' });
+
+  const checkedOrder: string[] = [];
+  const result = await refreshBoard(api, JOBS_BOARD, {
+    deadline: Date.now() + 60_000,
+    timeZone: 'UTC',
+    now: () => new Date('2026-11-20T10:00:00Z'),
+    checkOpen: async (card) => {
+      checkedOrder.push(card.id);
+      return { verdict: 'open' };
+    },
+    log: () => {},
+  });
+
+  // To apply card checked first, then run columns in list-ID order (col_new before col_old since
+  // col_new was created first and has smaller ID).
+  assert.deepEqual(checkedOrder, [taCard.id, newCard.id, oldCard.id],
+    'check order: To apply first, then run columns oldest-ID first');
+});

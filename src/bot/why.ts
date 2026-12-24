@@ -65,22 +65,41 @@ function siteInSources(
     } catch { /* skip */ }
   }
 
-  // Tracked companies — fetch-all.
+  // Tracked companies — fetch-all. For shared ATS hosts (greenhouse, lever, personio, ashby,
+  // workable, smartrecruiters, recruitee, etc.) the company slug lives in the URL path; require
+  // the posting URL path to start with the tracked careers_url path.
+  const SHARED_ATS_HOSTS = new Set([
+    'boards.greenhouse.io', 'jobs.lever.co', 'jobs.ashbyhq.com',
+    'jobs.workable.com', 'careers.smartrecruiters.com', 'share.recruitee.com',
+    'apply.workable.com',
+  ]);
   type NamedWithUrl = { name?: unknown; careers_url?: unknown; url?: unknown };
   const companies: NamedWithUrl[] = (plan.portals.tracked_companies as NamedWithUrl[] | undefined) ?? [];
   for (const item of companies) {
     const rawUrl = (item.careers_url ?? item.url) as string | undefined;
     if (!rawUrl) continue;
     try {
-      const h = new URL(rawUrl).hostname.replace(/^www\./, '');
-      if (host === h || host.endsWith(`.${h}`)) return { found: true, note: (item.name as string | undefined) ?? host, keyword: false };
+      const parsed = new URL(rawUrl);
+      const h = parsed.hostname.replace(/^www\./, '');
+      if (host !== h && !host.endsWith(`.${h}`)) continue;
+      // For shared ATS hosts, also require the posting URL path to start with careers_url path.
+      if (SHARED_ATS_HOSTS.has(h)) {
+        const basePath = parsed.pathname.replace(/\/$/, '');
+        if (basePath) {
+          let jobPath: string;
+          try { jobPath = new URL(url).pathname; } catch { continue; }
+          if (!jobPath.startsWith(basePath + '/') && jobPath !== basePath) continue;
+        }
+      }
+      return { found: true, note: (item.name as string | undefined) ?? host, keyword: false };
     } catch { /* skip */ }
   }
 
   // Job boards identified by provider name (no URL in portals config).
-  type NamedWithProvider = { name?: unknown; provider?: unknown };
+  type NamedWithProvider = { name?: unknown; provider?: unknown; enabled?: unknown };
   const boards: NamedWithProvider[] = (plan.portals.job_boards as NamedWithProvider[] | undefined) ?? [];
   for (const item of boards) {
+    if ((item.enabled as boolean | undefined) === false) continue; // skip disabled boards
     const provider = item.provider as string | undefined;
     if (!provider) continue;
     const h = PROVIDER_HOSTS[provider];

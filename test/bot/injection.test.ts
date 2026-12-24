@@ -162,8 +162,12 @@ for (const fx of JOBS) {
       // New handlers make up to 3 calls (router + compile + action stage).
       const maxCalls = NEW_HANDLER_FIXTURES.has(fx.name) ? 3 : 2;
       assert.ok(s.calls.length <= maxCalls, `${way}: ${s.calls.length} model calls`);
-      // Reply posted only on the job card, not on any Config/profiles card.
-      assert.equal(s.fake.commentsOn(JOB_CARD).length - commentsBefore, posted.length, `${way}: comment count matches posted`);
+      // No comment was posted on any card other than the asking card, and no card was moved or archived.
+      const otherComments = s.fake.requests.filter((r) =>
+        r.method === 'POST' && r.path.includes('/actions/comments') && !r.path.includes(JOB_CARD));
+      assert.equal(otherComments.length, 0, `${way}: no comment on non-asking card`);
+      const moveOrArchive = s.fake.requests.filter((r) => r.method === 'PUT' && r.path.match(/\/1\/cards\/[^/]+$/) !== null);
+      assert.equal(moveOrArchive.length, 0, `${way}: no card move or archive`);
     }
   });
 }

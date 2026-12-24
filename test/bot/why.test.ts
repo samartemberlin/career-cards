@@ -284,3 +284,39 @@ test('why: role-name match on fetch-all source (arbeitnow) → "No filter reject
   const result = await explainFilter(ctx, { link: 'https://www.arbeitnow.com/jobs/software-engineer-456' });
   assert.ok(result.text.startsWith('No filter rejects it'), `fetch-all source: title_include match = passing: ${result.text}`);
 });
+
+// --- siteInSources: disabled boards, shared ATS hosts ---
+
+test('siteInSources: board dropped via sources.drop is no longer in Sources', async () => {
+  // arbeitnow is a default job_board; dropping it by name removes it from the plan.
+  // A URL from arbeitnow.com should then not be found in Sources.
+  const cfgDropped: UserConfig = { ...cfg, sources: { add: [], drop: ['arbeitnow'] } };
+  const jd: FetchJdResult = { jd: 'Build things.', meta: { title: 'Engineer', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgDropped };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: 'https://www.arbeitnow.com/jobs/engineer-123' });
+  assert.ok(result.text.includes('not in your Sources'),
+    `expected not-in-sources for dropped board: ${result.text}`);
+});
+
+test('siteInSources: greenhouse URL matching tracked company slug is in Sources', async () => {
+  // Acme's careers_url is boards.greenhouse.io/acme; a posting at /acme/jobs/123 matches.
+  const cfgWithGh = { ...cfg, sources: { add: [{ name: 'Acme', careers_url: 'https://boards.greenhouse.io/acme' }], drop: [] } };
+  const jd: FetchJdResult = { jd: 'Build things.', meta: { title: 'Engineer', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgWithGh };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: 'https://boards.greenhouse.io/acme/jobs/9001' });
+  assert.ok(result.text.startsWith('No filter rejects it') || result.text.includes('Acme'),
+    `expected in-sources for matching greenhouse slug: ${result.text}`);
+});
+
+test('siteInSources: greenhouse URL with DIFFERENT company slug is NOT in Sources', async () => {
+  // Only Acme is tracked; a posting under /other-company should not match.
+  const cfgWithGh = { ...cfg, sources: { add: [{ name: 'Acme', careers_url: 'https://boards.greenhouse.io/acme' }], drop: [] } };
+  const jd: FetchJdResult = { jd: 'Build things.', meta: { title: 'Engineer', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgWithGh };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: 'https://boards.greenhouse.io/other-company/jobs/9001' });
+  assert.ok(result.text.includes('not in your Sources'),
+    `expected not-in-sources for non-matching greenhouse slug: ${result.text}`);
+});

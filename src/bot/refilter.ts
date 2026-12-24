@@ -10,6 +10,7 @@ import { RUNS_LIST, parseStatusCard, topRules } from '../run/status.ts';
 import { evidenceOf, ruleId } from '../run/stats.ts';
 import type { TCard } from '../trello/api.ts';
 import { isRunColumnName, isRunSummaryTitle, normalizeListName } from '../trello/cards.ts';
+import { cardCreatedAt, configChangesSince } from '../trello/config-changes.ts';
 import { ensureJobLists } from '../trello/job-lists.ts';
 import {
   moveMarker, moveBackMarker, botPlacedInIrrelevant, movedToIrrelevantByBot, newestMoveMarker, parseMoveMarkerOrigin,
@@ -104,7 +105,7 @@ async function compileFilter(ctx: CommandCtx) {
 function buildReply(
   byList: Map<string, ListCounts>,
   reasons: { reason: string }[],
-  scored: { left: number; errors: number; partial: boolean; applyLeft: number; applyFailed: number },
+  scored: { errors: number; partial: boolean; applyLeft: number; applyFailed: number; badHistory: number },
 ): string {
   const listLines: string[] = [];
   for (const { name, out, back } of byList.values()) {
@@ -129,11 +130,12 @@ function buildReply(
   });
 
   const lines = [...listLines, ...(ruleLines.length && listLines.length ? [''] : []), ...ruleLines];
-  if (scored.left > 0) lines.push(`${scored.left} ${scored.left === 1 ? 'card' : 'cards'} not yet scored; run \`refilter\` again.`);
   if (scored.errors > 0) lines.push(`${scored.errors} scoring ${scored.errors === 1 ? 'error' : 'errors'}; see the service log.`);
+  // A partial scan means more cards exist and a rerun will reach them (restore candidates freed space).
   if (scored.partial) lines.push('Some columns were not fully scanned; run `refilter` again.');
   if (scored.applyLeft > 0) lines.push(`${scored.applyLeft} planned ${scored.applyLeft === 1 ? 'move' : 'moves'} not done; run \`refilter\` again.`);
   if (scored.applyFailed > 0) lines.push(`${scored.applyFailed} ${scored.applyFailed === 1 ? 'move' : 'moves'} failed; see the service log.`);
+  if (scored.badHistory > 0) lines.push(`${scored.badHistory} ${scored.badHistory === 1 ? 'card' : 'cards'} in Irrelevant could not be restored (marker unreadable); see the service log.`);
   return lines.join('\n') || NOTHING;
 }
 
@@ -184,12 +186,18 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
     }
   }
 
-  // Scan Irrelevant for restore candidates (move-back candidates scored first in the scoring phase).
-  type RestoreCandidate = { card: TCard; job: Job; toListId: string; toListName: string };
+  // Scan Irrelevant for restore candidates, newest cards first so the most recently placed cards
+  // are reached before older ones when the plan budget runs out.
+  // Trello list order is typically oldest first; sort descending by card id (encodes creation time).
+  type RestoreCandidate = { card: TCard; job: Job; toListId: string; toListName: string; markerDate: Date };
   const restoreCandidates: RestoreCandidate[] = [];
   let archivedOriginCount = 0;
+  let badHistoryCount = 0;
   if (!ctx.signal.aborted) {
-    const irrelevantCards = await ctx.api.listCards(irrelevantListId);
+    const irrelevantCardsRaw = await ctx.api.listCards(irrelevantListId);
+    // Sort newest first (Trello id first 8 hex chars = creation timestamp).
+    const irrelevantCards = [...irrelevantCardsRaw].sort((a, b) =>
+      parseInt(b.id.slice(0, 8), 16) - parseInt(a.id.slice(0, 8), 16));
     for (const card of irrelevantCards) {
       if (isRunSummaryTitle(card.name)) continue;
       if (card.closed) continue; // skip archived cards in Irrelevant
@@ -201,23 +209,61 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
       if (!botPlacedInIrrelevant(comments, listChanges, ctx.me.id, irrelevantListId)) continue;
       const marker = newestMoveMarker(comments, ctx.me.id);
       const originListId = marker ? parseMoveMarkerOrigin(marker.text) : null;
-      if (!originListId) continue;
+      if (!originListId || !marker) {
+        // Bot placed the card but marker is unreadable — log and report, never skip silently.
+        ctx.log(`refilter: card ${card.id} in Irrelevant has bot-placed marker but no parseable origin`);
+        badHistoryCount++;
+        continue;
+      }
       if (filter(job) !== null) continue; // still fails filter, stays in Irrelevant
       // Check the origin list is still open; if archived, skip instead of throwing a guard error.
       const originList = allLists.find((l) => l.id === originListId);
       if (!originList) { archivedOriginCount++; continue; }
-      restoreCandidates.push({ card, job, toListId: originListId, toListName: originList.name });
+      restoreCandidates.push({ card, job, toListId: originListId, toListName: originList.name, markerDate: new Date(marker.date) });
     }
   }
 
-  // --- Score phase: score cards that pass the filter ---
-  // Move-back candidates first so they are not starved by the budget.
+  // --- Score phase: re-score only when Config changed since the card was created or last moved.
+  // Cards with an up-to-date score (config unchanged since their creation/last-refilter move)
+  // keep their existing score and do not consume quota. This makes reruns cheap and prevents
+  // 3↔4 wobble when no config change happened.
   const minScore = cfg.settings.min_score;
   const moveBackItems: MoveBackItem[] = [];
-  let scoreLeft = 0;
   let scoreErrors = 0;
 
-  const scoreJobs = [...restoreCandidates.map((c) => c.job), ...passItems.map((c) => c.job)];
+  // Determine the earliest date we care about to bound the config-change lookup.
+  const allRelevantDates: Date[] = [
+    ...restoreCandidates.map((c) => c.markerDate),
+    ...passItems.map((c) => cardCreatedAt(c.card.id)),
+  ];
+  const oldestDate = allRelevantDates.length > 0
+    ? new Date(Math.min(...allRelevantDates.map((d) => d.getTime())))
+    : new Date();
+
+  let configChangeTimes: number[] = [];
+  if (allRelevantDates.length > 0) {
+    try {
+      const changes = await configChangesSince(ctx.api, ctx.boards.profiles, oldestDate);
+      configChangeTimes = changes.map((c) => Date.parse(c.at));
+    } catch (e) {
+      ctx.log(`refilter: config history unavailable, treating all cards as needing re-score: ${message(e)}`);
+      // Fail open (treat everything as changed): score all candidates as before.
+      configChangeTimes = [Date.now()];
+    }
+  }
+
+  // Returns true if any Config card was edited after `since`.
+  const configChangedSince = (since: Date): boolean =>
+    configChangeTimes.some((t) => t >= since.getTime());
+
+  // Build the score queue. For restore candidates: skip if config unchanged since marker (score
+  // still below min). For pass items: skip if config unchanged since card creation (score still
+  // >= min from the original run). To apply cards are never moved out for score alone (I2: the
+  // user moved them there deliberately; apply filter rules but not the score).
+  const scoreRestoreCandidates = restoreCandidates.filter((c) => configChangedSince(c.markerDate));
+  const scorePassItems = passItems.filter((c) => configChangedSince(cardCreatedAt(c.card.id)));
+  const scoreJobs = [...scoreRestoreCandidates.map((c) => c.job), ...scorePassItems.map((c) => c.job)];
+
   if (scoreJobs.length > 0) {
     const { llm, signal, log, call } = stageOpts(ctx);
     let scoreCtx;
@@ -230,25 +276,25 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
     // Reserve half the apply budget for scoring; the other half for writes.
     const scoringDeadline = Math.min(Date.now() + Math.floor(APPLY_BUDGET_MS / 2), overallDeadline);
     const result = await scoreAll(scoreCtx, scoreJobs, { call, deadline: scoringDeadline, log });
-    scoreLeft = result.left;
     scoreErrors = result.errors.length;
     const scoreMap = new Map(result.results.map((r) => [r.key, r.score]));
 
-    for (const cand of restoreCandidates) {
+    for (const cand of scoreRestoreCandidates) {
       const score = scoreMap.get(cand.job.key);
-      if (score === undefined) continue; // not scored — can't confirm score, leave in Irrelevant
+      if (score === undefined) continue; // not scored (budget hit) — leave in Irrelevant
       if (score >= minScore) {
         moveBackItems.push({ card: cand.card, toListId: cand.toListId, toListName: cand.toListName });
       }
       // Else: score < min_score — stays in Irrelevant
     }
 
-    for (const item of passItems) {
+    for (const item of scorePassItems) {
       const score = scoreMap.get(item.job.key);
-      if (score !== undefined && score < minScore) {
+      if (score !== undefined && score < minScore && item.fromListId !== toApplyListId) {
         moveOutItems.push({ ...item, reason: `SCORE_BELOW_MIN: "${score}/10"` });
       }
-      // Else: not scored (budget exhausted) or score >= min_score — stays in column.
+      // I2: To apply cards stay regardless of score (user placed them there deliberately).
+      // Else: not scored (budget hit) or score >= min_score — stays in column.
     }
   }
 
@@ -324,9 +370,9 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
 
   const totalOut = [...byList.values()].reduce((s, v) => s + v.out, 0);
   const totalBack = [...byList.values()].reduce((s, v) => s + v.back, 0);
-  if (totalOut === 0 && totalBack === 0 && !partialScan && applyLeft === 0 && archivedOriginCount === 0) return { text: NOTHING };
+  if (totalOut === 0 && totalBack === 0 && !partialScan && applyLeft === 0 && archivedOriginCount === 0 && badHistoryCount === 0) return { text: NOTHING };
 
-  const reply = buildReply(byList, reasons, { left: scoreLeft, errors: scoreErrors, partial: partialScan, applyLeft, applyFailed });
+  const reply = buildReply(byList, reasons, { errors: scoreErrors, partial: partialScan, applyLeft, applyFailed, badHistory: badHistoryCount });
   if (archivedOriginCount > 0) {
     const n = archivedOriginCount;
     return { text: `${reply}\n${n} ${n === 1 ? 'card' : 'cards'} stayed in Irrelevant (its origin list is archived).`.trimStart() };

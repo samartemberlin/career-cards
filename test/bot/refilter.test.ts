@@ -24,6 +24,9 @@ const BOARDS: UserBoards = { jobs: 'fa4e00000000000000000005', profiles: 'fa4e00
 const USER: TMember = { id: 'fa4e0000000000000000a001', username: 'usera' };
 const START = '2026-11-17T01:00:00.000Z';
 const COLUMN = 'Nov 17 · 01:00';
+// FakeTrello IDs encode far-future timestamps (~2103); a config change must be AFTER that
+// for configChangedSince(cardCreatedAt(id)) to return true. Marker comments use fake._now = 2026-01-01.
+const FAR_FUTURE = '2200-01-01T00:00:00.000Z';
 
 const cfg: UserConfig = testConfig({
   settings: {
@@ -242,8 +245,9 @@ test('card moved to Irrelevant by bot moves back when it passes again', async ()
   // First run: move munich to Irrelevant.
   await s.run();
   assert.equal(await s.inList(s.munich), s.irrelevant.id);
-  // Loosen filter and run again: munich passes, comes back.
+  // Loosen filter; add config change so restore candidate is rescored.
   s.loosen();
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
   const r = await s.run();
   assert.equal(await s.inList(s.munich), s.column.id, 'munich restored to origin list');
   assert.match(r.text, new RegExp(`${COLUMN}: back 1`));
@@ -263,6 +267,7 @@ test('score-based rejection: card passing filter but score < min_score moved to 
   // LLM returns score 2 (below min_score 4) for berlin.
   const s = await setup({ score: (key) => key.includes('berlin') ? 2 : 7 });
   s.loosen(); // No filter rejects, only score
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE); // triggers scoring for pass items
   const r = await s.run();
   assert.equal(await s.inList(s.berlin), s.irrelevant.id, 'berlin moved out due to score');
   assert.match(r.text, /score below your minimum/);
@@ -385,8 +390,9 @@ test('card in Irrelevant moved back only to its recorded origin list', async () 
   const marker = s.fake.commentsOn(s.munich.id)[0]!;
   const originListId = parseMoveMarkerOrigin(marker);
   assert.equal(originListId, s.column.id, 'origin list recorded in marker');
-  // After loosening, run again: munich goes back to column, not to toApply or Irrelevant.
+  // After loosening + config change, run again: munich goes back to column.
   s.loosen();
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
   await s.run();
   assert.equal(await s.inList(s.munich), s.column.id);
 });
@@ -447,6 +453,7 @@ test('move-back: moveCard (PUT) before comment (POST) so a comment failure canno
   const s = await setup();
   await s.run();
   s.loosen();
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
   await s.run();
   assert.equal(await s.inList(s.munich), s.column.id, 'restored');
   // Writes on munich across both runs: [POST, PUT, PUT, POST]
@@ -534,6 +541,7 @@ test('score boundary: exactly min_score stays; min_score-1 moves to Irrelevant',
     score: (key) => key.includes('munich') ? 3 : key.includes('berlin') ? 4 : 7,
   });
   s.loosen(); // No filter rejects; only score decides.
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE); // triggers scoring for pass items
   await s.run();
   assert.equal(await s.inList(s.berlin), s.column.id, 'berlin (score 4 = min_score) stays');
   assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich (score 3 < min_score) moves out');
@@ -569,6 +577,8 @@ test('card created directly in Irrelevant by bot (below-min) moves back when min
   // then add the refilter marker comment.
   const belowMinCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '2 · Acme — Editor', desc: desc('k:below', 'Berlin'), pos: 'bottom' });
   await s.raw.comment(belowMinCard.id, moveMarker(`SCORE_BELOW_MIN: "2/10"`, s.column.id));
+  // Config change triggers rescoring of restore candidates (marker date is 2026, FAR_FUTURE is 2200).
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
   // Run refilter with score 7 (above min_score 4): below-min card now qualifies.
   const r = await s.run();
   assert.equal(await s.inList(belowMinCard), s.column.id, 'below-min card restored to origin list');
@@ -589,4 +599,144 @@ test('card created in Irrelevant by bot: user move after creation prevents resto
   const r = await s.run();
   // createdInIrrelevantByBot returns false (user moved after creation), no restore.
   assert.equal(await s.inList(belowMinCard), s.irrelevant.id, 'stays in Irrelevant: user moved it after bot created');
+});
+
+// --- C1: config-change skip ---
+
+test('no config change since card creation: scoring skipped, card stays in column', async () => {
+  // With no config change since card creation, stored score stands (assumed >= min from run).
+  const s = await setup({ score: () => 1 }); // LLM returns score 1 (below min 4)
+  s.loosen(); // No filter rejects
+  // No config change → berlin and munich skip scoring → both stay in column.
+  const r = await s.run();
+  assert.equal(await s.inList(s.berlin), s.column.id, 'berlin stays (no config change)');
+  assert.equal(await s.inList(s.munich), s.column.id, 'munich stays (no config change)');
+  assert.equal(r.text, 'Nothing to change.');
+  assert.equal(s.llm.requests.filter((r) => r.system.startsWith('You score')).length, 0, 'no scoring calls');
+});
+
+test('config change after card creation: scoring fires and low-score card moves', async () => {
+  const s = await setup({ score: (key) => key.includes('berlin') ? 7 : 1 });
+  s.loosen();
+  // FAR_FUTURE is after the fake card IDs (2103), so configChangedSince(cardCreatedAt(id)) = true.
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  const r = await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich moved (score 1 < 4)');
+  assert.equal(await s.inList(s.berlin), s.column.id, 'berlin stays (score 7 >= 4)');
+});
+
+test('restore candidate: no config change since marker → not rescored, stays in Irrelevant', async () => {
+  const s = await setup();
+  await s.run(); // move munich to Irrelevant (marker posted at fake._now 2026)
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+  s.loosen();
+  // No config change since marker date (2026) → munich not rescored → stays in Irrelevant.
+  const r = await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'stays: no config change since marker');
+  assert.equal(r.text, 'Nothing to change.');
+});
+
+test('restore candidate: config change after marker → rescored and restored', async () => {
+  const s = await setup();
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+  s.loosen();
+  // FAR_FUTURE is after the marker date (2026) → rescoring fires.
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  const r = await s.run();
+  assert.equal(await s.inList(s.munich), s.column.id, 'restored after config change');
+  assert.match(r.text, new RegExp(`${COLUMN}: back 1`));
+});
+
+// --- I2: To apply cards not moved out for score ---
+
+test('I2: To apply card below min_score stays (score alone does not trigger move-out)', async () => {
+  const s = await setup({ score: () => 1 }); // All cards score 1 (below min 4)
+  s.loosen();
+  const toApplyCard = await s.card('5 · Acme — Editor', desc('k:ta-low', 'Berlin'), s.toApply.id);
+  // Config change so scoring fires for all pass items.
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  const r = await s.run();
+  assert.equal(await s.inList(toApplyCard), s.toApply.id, 'To apply card stays despite low score');
+  // Run column berlin also scores 1 → moved to Irrelevant (not in To apply).
+  assert.equal(await s.inList(s.berlin), s.irrelevant.id, 'run column card moved for score');
+});
+
+test('I2: To apply card failing a filter rule IS moved to Irrelevant (filter applies)', async () => {
+  const s = await setup();
+  const toApplyCard = await s.card('5 · Acme — Editor', desc('k:ta-munich', 'Munich'), s.toApply.id);
+  const r = await s.run();
+  assert.equal(await s.inList(toApplyCard), s.irrelevant.id, 'To apply card moved for filter failure');
+  assert.match(r.text, /To apply: out 1/);
+});
+
+// --- createCard fail-loud ---
+
+test('bot-placed Irrelevant card with unreadable marker: reply mentions it', async () => {
+  const s = await setup();
+  s.loosen();
+  const badCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '1 · Acme — Editor', desc: desc('k:bad', 'Berlin'), pos: 'bottom' });
+  // Comment starts with MOVE_TO_IRRELEVANT_MARKER but has no parseable machine line.
+  await s.raw.comment(badCard.id, `${MOVE_TO_IRRELEVANT_MARKER} · LOC: "Bad"\n(no machine line)`);
+  s.fake.setCardMovedBy(badCard.id, s.irrelevant.id, await s.raw.me());
+  const r = await s.run();
+  assert.match(r.text, /marker unreadable/, 'reply mentions unreadable marker');
+  assert.equal(await s.inList(badCard), s.irrelevant.id, 'card stays in Irrelevant');
+});
+
+// --- Irrelevant scanned newest-first + two-run progress ---
+
+test('Irrelevant scanned newest-first: newer card processed before older when budget is tight', async () => {
+  // OLD card is created first (smaller ID), NEW card is created second (larger ID).
+  // With newest-first ordering, NEW is processed first.
+  // If plan budget expires after one Irrelevant card, OLD is left for the next run.
+  // After run 1 restores NEW, run 2 finds OLD at the top and restores it.
+  const s = await setup();
+  s.loosen();
+
+  const oldCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '1 · Acme — Old', desc: desc('k:old1', 'Berlin'), pos: 'bottom' });
+  await s.raw.comment(oldCard.id, moveMarker('LOC: "old"', s.column.id));
+  s.fake.setCardMovedBy(oldCard.id, s.irrelevant.id, await s.raw.me());
+
+  const newCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '1 · Acme — New', desc: desc('k:new1', 'Berlin'), pos: 'bottom' });
+  await s.raw.comment(newCard.id, moveMarker('LOC: "new"', s.column.id));
+  s.fake.setCardMovedBy(newCard.id, s.irrelevant.id, await s.raw.me());
+
+  // Config change so restore candidates are rescored (marker dates are ~2026, FAR_FUTURE is 2200).
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+
+  // Expire the plan budget after the FIRST Irrelevant card's list actions are loaded.
+  // With newest-first order, newCard (larger ID) is processed first.
+  const baseNow = Date.now();
+  const realNow = Date.now;
+  let irrelevantActionsCalled = 0;
+  const realCardListActions = s.api.cardListActions;
+  (s.api as unknown as Record<string, unknown>).cardListActions = async (id: string) => {
+    const result = await (realCardListActions as (id: string) => ReturnType<typeof realCardListActions>)(id);
+    if (!irrelevantActionsCalled && (id === oldCard.id || id === newCard.id)) {
+      irrelevantActionsCalled++;
+      Date.now = () => baseNow + PLAN_BUDGET_MS + 1; // expire plan budget
+    }
+    return result;
+  };
+
+  try {
+    // Freeze Date.now so planDeadline = baseNow + PLAN_BUDGET_MS exactly (not baseNow+elapsed+...).
+    // The patch advances it to baseNow + PLAN_BUDGET_MS + 1 after the first Irrelevant card.
+    Date.now = () => baseNow;
+    const r1 = await s.run();
+    Date.now = realNow; // restore for assertions and run 2
+    assert.match(r1.text, /not fully scanned.*run.*refilter.*again/si, 'run 1: partial scan');
+    // With newest-first ordering, newCard (larger ID) is processed first.
+    // Budget expires after it; oldCard is not reached.
+    assert.equal(await s.inList(newCard), s.column.id, 'newer card restored in run 1');
+    assert.equal(await s.inList(oldCard), s.irrelevant.id, 'older card not reached in run 1');
+
+    // Second run: irrelevantActionsCalled=1 so the patch doesn't advance time; oldCard is reached.
+    const r2 = await s.run();
+    assert.equal(await s.inList(oldCard), s.column.id, 'older card restored in run 2');
+  } finally {
+    Date.now = realNow;
+    (s.api as unknown as Record<string, unknown>).cardListActions = realCardListActions;
+  }
 });
