@@ -39,7 +39,7 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 | Template repo, relay, onboarding tool | [template/](../template/), [relay/](../relay/), [onboard.ts](../tools/onboard.ts) ([plan](../tools/onboard/plan.ts), [apply](../tools/onboard/apply.ts)) |
 | Migration from samjobs | planned (PR 6) |
 | Router: `why-here`, `would-pass`, `not-for-me`, `similar-titles`, `explain_filter`; plain-word questions; `help` shows example sentences | [router.ts](../src/bot/router.ts), [tune.ts](../src/bot/tune.ts), [why.ts](../src/bot/why.ts), [stages/](../src/bot/stages/) |
-| `refilter`: applies the current Profiles board + min score to every open run column (not To apply); moves non-matching cards to Irrelevant and restores its own moves when they pass again | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
+| `refilter`: applies the current Profiles board + min score to every open run column (never To apply); moves non-matching cards to Irrelevant and restores its own moves when they pass again; never moves a card you rescued; a cut-short refilter continues where it stopped | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
 
 ## Key scenarios
 

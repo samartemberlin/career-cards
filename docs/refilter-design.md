@@ -5,7 +5,7 @@ Status: built ([refilter.ts](../src/bot/refilter.ts)).
 ## Why
 
 A run writes job cards into timed run columns on the Jobs board. After the user edits the Profiles board — tightening
-places, adding exclusions, raising the minimum score — they want all open run columns (and To apply) updated without a
+places, adding exclusions, raising the minimum score — they want all open run columns updated without a
 new scan, and without losing jobs for good.
 
 ## Goals and non-goals
@@ -15,7 +15,7 @@ new scan, and without losing jobs for good.
   the run) come back when the new rules accept them.
 - **Goal:** nothing is lost. Irrelevant is a Trello list; the user can see and move cards back any time.
 - **Non-goal:** new jobs. The command never scans the web.
-- **Anti-goal:** touch a card the user moved or archived by hand, or one in Applied/Interview/Rejected/Closed.
+- **Anti-goal:** touch a card the user moved or archived by hand, or one in To apply/Applied/Interview/Rejected/Closed.
 
 ## Behaviour
 
@@ -44,30 +44,34 @@ The nightly run also places below-min jobs directly in Irrelevant with the same 
 4. The origin list (from the marker URL) is still open (not archived).
 5. A re-read right before moving confirms the card is still in Irrelevant and not archived.
 
-The move happens first; the comment `career-cards: moved back by refilter · passes your Config again` is posted after.
+The move happens first; the comment `career-cards: moved back by refilter · passes your Config again · score n/10` is
+posted after.
 
-**Re-score rule:** refilter calls the LLM for a card only if a Config card on the Profiles board was edited after the card was created (for pass items) or after the card was last moved by refilter (for Irrelevant candidates). If no Config card was edited since then, the stored score stands. This prevents 3↔4 wobble when nothing changed, and makes reruns cheap — already-current cards cost nothing.
+**Score:** a card's score is the one in its newest scored refilter comment (`SCORE_BELOW_MIN: "n/10"` on a move out,
+`score n/10` on a move back), else the trace line `**Score:** n/10` in its description. It is compared with today's
+`min_score`, so a changed minimum applies at once, both ways, with no model call. The model re-scores a card only when
+it has no score, or a Profiles card was edited after the newer of the card's creation and its latest refilter comment.
+If the Profiles history can't be read, every card is re-scored and the error is logged.
 
-**Never touched:** archived cards, cards the user moved after the bot (the most recent list-change into Irrelevant is
-by the user, not the bot), cards whose origin list is archived, and cards in Applied/Interview/Rejected/Closed.
-
-**Partial apply:** if the apply budget (`APPLY_BUDGET_MS`) is exhausted or the signal is aborted, the reply says how
-many planned moves were not done and asks the user to run refilter again.
+**Never touched:** archived cards; cards in To apply/Applied/Interview/Rejected/Closed; cards the user rescued — the
+user's last list change came after the bot's last placement in Irrelevant — for filter and score alike; cards the user
+moved into Irrelevant; cards whose origin list is archived.
 
 **Overlap:** the command refuses while a run is active (checked via `RunStarter.isRunning`).
 
-**Partial scan of Irrelevant:** Irrelevant is scanned newest-first. When the plan budget runs out before all cards are
-checked, the reply says how many cards remain and asks to ask again. The next run picks up where the last stopped:
-the bot embeds the last-processed card ID as a cursor in the reply marker; the next run reads board comments to find
-it and skips newer cards that were already processed.
+**Order and resume:** cards are checked in one fixed order: run columns newest first, then Irrelevant; within a list,
+newest card first. Planning, scoring and moves each stop at their time budget. Everything before the first card not
+finished is done; the reply counts the rest ("N cards not checked yet; ask again to continue") and its invisible marker
+ends `?refilter=<listId>.<cardId>`, the last finished card. A full pass writes `?refilter=done`. The next refilter
+reads only the newest bot reply carrying that parameter (Jobs board and System › Runs, last 7 days) and continues right
+after that card, or starts fresh on `done`, on none, or if that list is gone. Markers in other members' comments are
+ignored.
 
-**Cost:** one profile compile; a scoring batch only for cards without a stored score or whose Config card changed
-since creation/last-move. Cards with stored scores and no Config change since are compared directly, making reruns
-cheap when nothing has changed.
+**Cost:** one profile compile; a scoring call only for cards that need a re-score (above).
 
 ## State
 
-The only state outside Trello is the marker comment on each card. The marker's invisible ZWNJ link `[‌](https://career-cards.invalid/refilter/<listId>)` carries the origin list id; `parseMoveMarkerOrigin` extracts it. `movedToIrrelevantByBot` double-checks both the comment and the action history to guard against a user manually moving a card while a bot marker exists.
+The only state is in Trello: the marker comment on each card, and the resume point in the bot's reply marker. The marker's invisible ZWNJ link `[‌](https://career-cards.invalid/refilter/<listId>)` carries the origin list id; `parseMoveMarkerOrigin` extracts it. `movedToIrrelevantByBot` double-checks both the comment and the action history to guard against a user manually moving a card while a bot marker exists.
 
 ## Decisions
 
@@ -78,4 +82,6 @@ The only state outside Trello is the marker comment on each card. The marker's i
   loosening the filter and running again. The old `/bot yes` step is removed.
 - **Scoring applies at restore.** A card restored from Irrelevant must still score at or above `min_score`; if the
   score is too low, it stays in Irrelevant even when the filter passes.
+- **The last score refilter gave wins over the trace.** Otherwise a card re-scored low after a Profiles edit would come
+  back on the next refilter by its old trace score.
 - **No state outside Trello.** The marker comment is the only record; no external database or file.

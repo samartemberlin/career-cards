@@ -117,16 +117,16 @@ Refresh corner cases:
 | Refilter (`refilter`) | *"refilter"*, *"I changed my profile, apply it"*; any Jobs card or a ℹ️ Run card | Compiles the current Config; applies filters and the score to the saved descriptions of every card in open run columns (not To apply). Cards that no longer pass move to Irrelevant with a comment naming the rule or score. Cards refilter moved there that pass again move back to their column. Reply: moved out / back per column, top reasons with counts and examples. | change (#106 archives and asks first) |
 
 Refilter corner cases (most carry over from #106):
-- Never touched: cards you moved into Irrelevant yourself, cards in Applied/Interview/Rejected/Closed, ℹ️ Run cards,
-  archived columns.
+- Never touched: cards you moved into Irrelevant yourself or rescued from it, cards in To apply/Applied/Interview/
+  Rejected/Closed, ℹ️ Run cards, archived columns.
 - Moving back: only cards whose newest refilter comment is the bot's own move, and whose last move into Irrelevant was
   the bot's. If the original column is archived, the card stays in Irrelevant.
 - Each card is re-read right before the move; one the user moved or archived meanwhile is skipped.
 - Refuses while a run is active.
 - One overall time limit inside the reply timeout (300 s); partial work is reported and asking again continues.
 - Comment history read up to 1000 comments per card.
-- Counts once against the daily request limit. Cost: one compile plus one scoring call per card. Old jobs are rescored, which drops the product rule "old jobs are
-  never rescored".
+- Counts once against the daily request limit. Cost: one compile, plus one scoring call per card that has no score or
+  whose score is older than a Profiles edit.
 
 ### Talk to it
 
@@ -167,7 +167,11 @@ Built in nine PRs on branch `bot-actions` (#108–#115 plus this docs PR).
 
 **Built as designed:** filter trace on new cards (head lines); `why-here`, `would-pass`, `not-for-me`, `similar-titles`, `explain_filter` (`why <link>`); `refresh`/`check` (liveness); `run`, `last`, `refilter`; router dispatches plain-word requests; `help` shows example sentences; below-minimum jobs become cards directly in Irrelevant; refilter returns them when they pass again; reply marker hidden with ZWNJ link (#112).
 
-**Changed from design:** refilter no longer touches To apply. refilter re-scores a card only when a Config card was edited since the card was created or last moved by refilter; for cards with a stored score, the stored value is compared directly against `min_score` without a model call. This handles `min_score` changes without a Profiles edit and makes reruns cheap. When the Irrelevant scan is cut short, the bot embeds the last-processed card ID as a resume cursor in its reply marker; the next refilter reads board comments to find it and skips already-processed cards. User-dragged cards (last list change to Irrelevant was by the user, not the bot) are never moved back. refresh checks To apply first, then run columns oldest-first.
+**Changed from design:** refilter never touches To apply, and never moves a card the user rescued from Irrelevant. It
+compares each card's stored score (its newest refilter comment, else its trace) with today's `min_score`, and re-scores
+only after a Profiles edit, so a `min_score` change applies with no model call. It checks cards in one fixed order and
+records where it stopped in its reply marker; asking again continues from there ([design](../../refilter-design.md)).
+`would_pass` gives the same verdict by the same rules. refresh checks To apply first, then run columns oldest-first.
 
 **Dropped from design:** `cv`, `needs`, `company`, `feedback` application commands; `yes`/`no` confirmation step. `check` is liveness only (no score report on the card). Side-effect actions run only when the user's words are an instruction, not a question.
 

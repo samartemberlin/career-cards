@@ -48,7 +48,7 @@ export type CommandCtx = {
 };
 
 /** `uncounted`: no model call was made, so the reply does not count against a cap. */
-export type HandlerResult = { text: string; links?: string[]; uncounted?: true; cursor?: string };
+export type HandlerResult = { text: string; links?: string[]; uncounted?: true; refilter?: string };
 export type Handler = (ctx: CommandCtx, args: unknown) => Promise<HandlerResult>;
 
 /** Parses the deferred line written by statusDesc, e.g. "Deferred: 3 (LinkedIn description cap: 2 · fetch cap: 1)". */
@@ -180,7 +180,7 @@ export function helpText(keyword: string): string {
         `- ${keyword} would this card stay if I refilter? — checks it against your Config as it is now; changes nothing`,
         `- ${keyword} why didn't I get https://…? — whether we search that site, which filter dropped the job, and what to change`,
         `- ${keyword} what other titles should I search? — job titles close to yours, to add to Role names I'd take`,
-        `- ${keyword} refilter — applies your current Config to all run columns and To apply`,
+        `- ${keyword} refilter — applies your current Config to run columns and Irrelevant (never To apply)`,
       ],
     },
     {

@@ -320,3 +320,25 @@ test('siteInSources: greenhouse URL with DIFFERENT company slug is NOT in Source
   assert.ok(result.text.includes('not in your Sources'),
     `expected not-in-sources for non-matching greenhouse slug: ${result.text}`);
 });
+
+async function sourcesVerdict(careersUrl: string, link: string) {
+  const cfgTracked = { ...cfg, sources: { add: [{ name: 'Acme', careers_url: careersUrl }], drop: [] } };
+  const jd: FetchJdResult = { jd: 'Build things.', meta: { title: 'Engineer', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  // A fixed public address, so the test needs no DNS.
+  const net = { ...baseCtx.net, urlGuard: { lookup: async () => [{ address: '8.8.8.8', family: 4 as const }] } };
+  const ctx = { ...baseCtx, net, config: async () => cfgTracked };
+  return (await explainFilter(ctx as typeof baseCtx, { link })).text;
+}
+
+test('siteInSources: Personio is a shared host, so only the tracked company slug matches', async () => {
+  const other = await sourcesVerdict('https://jobs.personio.de/acme', 'https://jobs.personio.de/other-company/job/1');
+  assert.ok(other.includes('not in your Sources'), other);
+  const own = await sourcesVerdict('https://jobs.personio.de/acme', 'https://jobs.personio.de/acme/job/1');
+  assert.ok(!own.includes('not in your Sources'), own);
+});
+
+test('siteInSources: a shared-host careers URL with an empty path matches no posting', async () => {
+  const text = await sourcesVerdict('https://boards.greenhouse.io/', 'https://boards.greenhouse.io/other-company/jobs/9001');
+  assert.ok(text.includes('not in your Sources'), text);
+});

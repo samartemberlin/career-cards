@@ -63,7 +63,7 @@ The nightly run also refreshes the board, so closed postings leave your run colu
 | `/bot would this card stay if I refilter?` | a job card | checks it against your Config as it is now; changes nothing |
 | `/bot why didn't I get https://…?` | anywhere | whether we search that site, which filter dropped the job, and what to change |
 | `/bot what other titles should I search?` | anywhere | job titles close to yours, to add to *Role names I'd take* |
-| `/bot refilter` | any Jobs card | applies your current Config to all run columns (not To apply): cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. The reply sums up what moved and why |
+| `/bot refilter` | any Jobs card | applies your current Config and minimum score to all run columns (never To apply): cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. A card you dragged out of Irrelevant stays where you put it. The reply sums up what moved and why; if time ran out it says how many cards are left, and asking again continues from there |
 
 A typical loop: ask *why do I see this card?* or say *not for me, …* → edit the Config card the bot names →
 `/bot refilter` → read the summary.

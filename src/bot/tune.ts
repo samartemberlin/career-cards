@@ -15,7 +15,11 @@ import type { CommandCtx, HandlerResult } from './handlers.ts';
 import { CompileFailed, CompileUnavailable } from '../compile/compile.ts';
 import { ruleId, evidenceOf } from '../run/stats.ts';
 import type { Job } from '../pipeline/keys.ts';
-import { parseJobTrace, parseTitleScore } from '../trello/cards.ts';
+import { isRunColumnName, normalizeListName, parseJobTrace, parseTitleScore } from '../trello/cards.ts';
+import type { TCard } from '../trello/api.ts';
+import { botPlacedInIrrelevant, newestMoveMarker, parseMoveMarkerOrigin } from '../trello/refilter-marker.ts';
+import { jobOf, needsRescore, profileEdits, storedScore, userRescued } from './refilter.ts';
+import type { StoredScore } from './refilter.ts';
 import { parseJobCard } from './context.ts';
 import { assertPublicUrl, BlockedUrlError } from '../net/safe-fetch.ts';
 import { jobKey } from '../pipeline/keys.ts';
@@ -178,6 +182,43 @@ export async function whyHere(ctx: CommandCtx): Promise<HandlerResult> {
 /** Lists where refilter never touches cards; would_pass says so rather than simulating a move. */
 const REFILTER_SKIP_LISTS = new Set(['Applied', 'Interview', 'Rejected', 'Closed']);
 
+/** What refilter would do with this card, by the same rules (src/bot/refilter.ts). */
+type CardCase = { job: Job; inIrrelevant: boolean; stored: StoredScore; edits: number[] | null; origin: string | null };
+
+async function cardCase(ctx: CommandCtx, card: TCard & { list: { name: string } }): Promise<CardCase | HandlerResult> {
+  const listName = card.list.name;
+  if (REFILTER_SKIP_LISTS.has(listName)) {
+    return { text: `Refilter never touches cards in ${listName}; this card won't move regardless of the filters.` };
+  }
+  if (normalizeListName(listName) === 'to apply') {
+    return { text: 'Refilter never moves cards in To apply; this card stays where it is.' };
+  }
+  const inIrrelevant = normalizeListName(listName) === 'irrelevant';
+  if (!inIrrelevant && !isRunColumnName(listName.trim())) {
+    return { text: `Refilter only checks run columns and Irrelevant, so this card in ${listName} won't move.` };
+  }
+  const job = jobOf(card);
+  if (!job) return { text: JOB_ONLY_REPLY('would-pass') };
+  const comments = await ctx.api.cardComments(card.id, { pageSize: 1000 });
+  const listChanges = await ctx.api.cardListActions(card.id);
+  let origin: string | null = null;
+  if (inIrrelevant) {
+    const jobLists = await ctx.api.lists(ctx.boards.jobs, 'open');
+    const marker = newestMoveMarker(comments, ctx.me.id);
+    const originId = marker ? parseMoveMarkerOrigin(marker.text) : null;
+    if (!botPlacedInIrrelevant(comments, listChanges, ctx.me.id, card.idList) || !originId) {
+      return { text: "Refilter moves cards back only when it put them in Irrelevant itself, so this card stays." };
+    }
+    origin = jobLists.find((l) => l.id === originId)?.name ?? null;
+    if (!origin) return { text: 'This card stays in Irrelevant: the list it came from is archived.' };
+  } else if (userRescued(comments, listChanges, ctx.me.id)) {
+    return { text: 'You moved this card out of Irrelevant, so refilter leaves it where it is.' };
+  }
+  const stored = storedScore(card, comments, ctx.me.id);
+  const edits = stored.score === null ? [] : await profileEdits(ctx, stored.since);
+  return { job, inIrrelevant, stored, edits, origin };
+}
+
 export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promise<HandlerResult> {
   const card = await ctx.api.card(ctx.action.cardId);
 
@@ -188,6 +229,7 @@ export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promi
   const minScore = cfg.settings.min_score;
 
   let jobForFilter: Job;
+  let onCard: CardCase | null = null;
 
   if (args.link) {
     try {
@@ -208,24 +250,15 @@ export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promi
       ...(fetched.meta.employment_type ? { employment_type: fetched.meta.employment_type } : {}),
     };
   } else {
-    // Warn if the card is in a list refilter skips.
-    const listName = card.list.name;
-    if (REFILTER_SKIP_LISTS.has(listName)) {
-      return {
-        text: `Refilter never touches cards in ${listName}; this card won't move regardless of the filters.`,
-      };
-    }
-    const job = parseJobCard(card.name, card.desc);
-    if (!job) return { text: JOB_ONLY_REPLY('would-pass') };
-    jobForFilter = {
-      key: job.key, url: job.url, jd: job.jd, company: job.company, title: job.title,
-      ...(job.location ? { location: job.location } : {}),
-      ...(job.deadline ? { deadline: job.deadline } : {}),
-    };
+    const c = await cardCase(ctx, card);
+    if ('text' in c) return c;
+    onCard = c;
+    jobForFilter = c.job;
   }
 
   const ft = tracedFilter(jobForFilter);
-  const expiredMsg = !ft.reason ? expiredReason(jobForFilter, today) : null;
+  // Refilter doesn't check deadlines; only a new posting would be dropped for one.
+  const expiredMsg = !ft.reason && !onCard ? expiredReason(jobForFilter, today) : null;
 
   if (ft.reason) {
     const id = ruleId(ft.reason);
@@ -234,7 +267,7 @@ export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promi
     const ev = evidenceOf(ft.reason);
     const cardNote = srcCard ? ` (${srcCard.name})` : '';
     return {
-      text: `Would move to Irrelevant: ${ruleText} (\`${id}\`): "${ev}"${cardNote}.`,
+      text: `${onCard?.inIrrelevant ? 'Would stay in Irrelevant' : 'Would move to Irrelevant'}: ${ruleText} (\`${id}\`): "${ev}"${cardNote}.`,
       links: srcCard ? [srcCard.url] : [],
     };
   }
@@ -243,27 +276,34 @@ export async function wouldPass(ctx: CommandCtx, args: { link?: string }): Promi
     return { text: `Would move to Irrelevant: the application deadline has passed (\`EXPIRED\`): "${expiredMsg}".` };
   }
 
-  // Passes filter — re-score with the current rubric, as refilter would.
-  const { llm, signal, log, call } = stageOpts(ctx);
-  let scoreCtx;
-  try {
-    scoreCtx = buildScoreContext({ user: cfg, profile: { rubric }, llm, translateTitle: false });
-  } catch (e) {
-    if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message) };
-    throw e;
-  }
-
-  let score: number;
-  try {
-    const r = await scoreJob(scoreCtx, jobForFilter, { ...call, signal });
-    score = r.score;
-  } catch {
-    return {
-      text: `Passes all filters (profile "${ft.profile ?? '?'}"); could not re-score right now. If the score is below ${minScore} it would move to Irrelevant.`,
-    };
-  }
-
   const profile = ft.profile ?? '?';
+  let score: number;
+  if (onCard && !needsRescore(onCard.stored, onCard.edits)) {
+    score = onCard.stored.score!;
+  } else {
+    // No score, or one older than a Profiles edit: re-score with the current rubric, as refilter would.
+    const { llm, call, signal } = stageOpts(ctx);
+    let scoreCtx;
+    try {
+      scoreCtx = buildScoreContext({ user: cfg, profile: { rubric }, llm, translateTitle: false });
+    } catch (e) {
+      if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message) };
+      throw e;
+    }
+    try {
+      score = (await scoreJob(scoreCtx, jobForFilter, { ...call, signal })).score;
+    } catch {
+      return {
+        text: `Passes all filters (profile "${profile}"); could not re-score right now. If the score is below ${minScore} it would ${onCard?.inIrrelevant ? 'stay in' : 'move to'} Irrelevant.`,
+      };
+    }
+  }
+
+  if (onCard?.inIrrelevant) {
+    return score >= minScore
+      ? { text: `Would move back to ${onCard.origin}: passed all filters (profile "${profile}"), score ${score}/10 (minimum ${minScore}).` }
+      : { text: `Would stay in Irrelevant: score ${score}/10 is below your minimum of ${minScore} (profile "${profile}").` };
+  }
   if (score < minScore) {
     return { text: `Would move to Irrelevant: score ${score}/10 is below your minimum of ${minScore} (profile "${profile}").` };
   }
