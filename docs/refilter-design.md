@@ -10,7 +10,7 @@ new scan, and without losing jobs for good.
 
 ## Goals and non-goals
 
-- **Goal:** one `/bot refilter` command applies the *current* Profiles board to every open run column and To apply.
+- **Goal:** one `/bot refilter` command applies the *current* Profiles board to every open run column.
   Cards that no longer match move to Irrelevant. Cards moved to Irrelevant by this bot (or placed there as below-min by
   the run) come back when the new rules accept them.
 - **Goal:** nothing is lost. Irrelevant is a Trello list; the user can see and move cards back any time.
@@ -20,7 +20,7 @@ new scan, and without losing jobs for good.
 ## Behaviour
 
 **Which cards are in scope:** cards in every open run column whose name matches `isRunColumnName` (e.g. "Nov 17 ·
-01:00"), and cards in To apply. Applied, Interview, Rejected, and Closed are never touched. The ℹ️ Run status card is
+01:00"). To apply, Applied, Interview, Rejected, and Closed are never touched. The ℹ️ Run status card is
 skipped by `isRunSummaryTitle`.
 
 **Inputs per card:** key, company, title, location, and description from `parseJobCard`. Rules that need employment
@@ -56,7 +56,14 @@ many planned moves were not done and asks the user to run refilter again.
 
 **Overlap:** the command refuses while a run is active (checked via `RunStarter.isRunning`).
 
-**Cost:** one profile compile, one scoring batch over all in-scope cards (same session as the compile).
+**Partial scan of Irrelevant:** Irrelevant is scanned newest-first. When the plan budget runs out before all cards are
+checked, the reply says how many cards remain and asks to ask again. The next run picks up where the last stopped:
+the bot embeds the last-processed card ID as a cursor in the reply marker; the next run reads board comments to find
+it and skips newer cards that were already processed.
+
+**Cost:** one profile compile; a scoring batch only for cards without a stored score or whose Config card changed
+since creation/last-move. Cards with stored scores and no Config change since are compared directly, making reruns
+cheap when nothing has changed.
 
 ## State
 

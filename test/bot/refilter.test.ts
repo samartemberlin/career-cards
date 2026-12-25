@@ -51,6 +51,10 @@ const ANYWHERE: Compiled = { ...BERLIN_ONLY, places: { anywhere: true, keep: [],
 const desc = (key: string, location: string, title = 'Editor') =>
   jobCardDesc({ key, url: `https://jobs.example.com/${key}`, company: 'Acme', title, location, jd: 'Write and edit.' }).desc;
 
+// desc with a score trace line, as written by the run process
+const descWithScore = (key: string, location: string, score: number, min = 4) =>
+  jobCardDesc({ key, url: `https://jobs.example.com/${key}`, company: 'Acme', title: 'Editor', location, jd: 'Write and edit.', trace: { profile: 'Default', foundBy: 'title', passed: ['location'], score, min } }).desc;
+
 async function setup(o: {
   compile?: () => CompileReply;
   starter?: RunStarter;
@@ -232,12 +236,14 @@ test('no change: returns nothing-to-change', async () => {
   assert.equal(r.text, 'Nothing to change.');
 });
 
-test('To apply card is included in scope', async () => {
+test('To apply card is never touched (not in refilter scope)', async () => {
   const s = await setup();
+  // A Munich card in To apply (would fail BERLIN_ONLY filter) must stay — To apply is not in scope.
   const toApplyCard = await s.card('6 · Acme — Editor', desc('k:munich-ta', 'Munich'), s.toApply.id);
   const r = await s.run();
-  assert.equal(await s.inList(toApplyCard), s.irrelevant.id, 'To apply card moved to Irrelevant');
-  assert.match(r.text, /To apply: out 1/);
+  assert.equal(await s.inList(toApplyCard), s.toApply.id, 'To apply card stays (not in scope)');
+  assert.ok(!r.text.includes('To apply'), 'reply does not mention To apply');
+  assert.deepEqual(s.fake.commentsOn(toApplyCard.id), [], 'no comment on To apply card');
 });
 
 test('card moved to Irrelevant by bot moves back when it passes again', async () => {
@@ -415,7 +421,7 @@ test('planning budget partial: reply mentions partial scan', async () => {
 
   try {
     const r = await s.run();
-    assert.match(r.text, /not fully scanned.*run.*refilter.*again/si);
+    assert.match(r.text, /not fully scanned.*ask again/si);
   } finally {
     Date.now = realNow;
     (s.api as unknown as Record<string, unknown>).listCards = realListCards;
@@ -484,7 +490,7 @@ test('partial apply: reply mentions planned-but-not-done moves', async () => {
   };
   try {
     const r = await refilterColumn({ ...s.ctx(), signal: controller.signal }, {});
-    assert.match(r.text, /planned move[s]? not done.*run.*refilter.*again/si);
+    assert.match(r.text, /planned move[s]? not done.*ask again/si);
   } finally {
     (s.api as unknown as Record<string, unknown>).moveCard = realMoveCard;
   }
@@ -603,16 +609,19 @@ test('card created in Irrelevant by bot: user move after creation prevents resto
 
 // --- C1: config-change skip ---
 
-test('no config change since card creation: scoring skipped, card stays in column', async () => {
-  // With no config change since card creation, stored score stands (assumed >= min from run).
-  const s = await setup({ score: () => 1 }); // LLM returns score 1 (below min 4)
-  s.loosen(); // No filter rejects
-  // No config change → berlin and munich skip scoring → both stay in column.
+test('no config change since card creation: stored score used directly, model not called for scored card', async () => {
+  // Card with a stored score of 5/10 (above min 4) and no config change → no model call.
+  const s = await setup({ score: () => 1 }); // LLM would return 1 (below min), but must NOT be called
+  s.loosen();
+  const scoredCard = await s.card('5 · Acme — Writer', descWithScore('k:scored-pass', 'Berlin', 5, 4), s.column.id);
+  const beforeRequests = s.llm.requests.length;
   const r = await s.run();
-  assert.equal(await s.inList(s.berlin), s.column.id, 'berlin stays (no config change)');
-  assert.equal(await s.inList(s.munich), s.column.id, 'munich stays (no config change)');
-  assert.equal(r.text, 'Nothing to change.');
-  assert.equal(s.llm.requests.filter((r) => r.system.startsWith('You score')).length, 0, 'no scoring calls');
+  // scoredCard stays: stored score 5 >= min 4, no config change.
+  assert.equal(await s.inList(scoredCard), s.column.id, 'stays (stored score 5 >= 4)');
+  const afterRequests = s.llm.requests.length;
+  // Any LLM calls after beforeRequests should NOT score 'k:scored-pass'.
+  const scoring = s.llm.requests.slice(beforeRequests).filter((r) => r.system.startsWith('You score'));
+  assert.ok(scoring.every((r) => !r.user.includes('k:scored-pass')), 'k:scored-pass not scored by model');
 });
 
 test('config change after card creation: scoring fires and low-score card moves', async () => {
@@ -625,15 +634,18 @@ test('config change after card creation: scoring fires and low-score card moves'
   assert.equal(await s.inList(s.berlin), s.column.id, 'berlin stays (score 7 >= 4)');
 });
 
-test('restore candidate: no config change since marker → not rescored, stays in Irrelevant', async () => {
+test('restore candidate with stored score below min: no config change → stays in Irrelevant using stored score', async () => {
+  // Card has stored score 2 (below min 4). No Profiles edit → stored score used directly.
+  // Even though filter passes (loosen), stored score 2 < 4 → stays in Irrelevant.
   const s = await setup();
-  await s.run(); // move munich to Irrelevant (marker posted at fake._now 2026)
-  assert.equal(await s.inList(s.munich), s.irrelevant.id);
   s.loosen();
-  // No config change since marker date (2026) → munich not rescored → stays in Irrelevant.
+  const lowScoreCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '2 · Acme — Editor', desc: descWithScore('k:low-restore', 'Berlin', 2, 4), pos: 'bottom' });
+  await s.raw.comment(lowScoreCard.id, moveMarker('SCORE_BELOW_MIN: "2/10"', s.column.id));
+  s.fake.setCardMovedBy(lowScoreCard.id, s.irrelevant.id, await s.raw.me());
+  // No config change → stored score 2 < min 4 → stays in Irrelevant.
   const r = await s.run();
-  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'stays: no config change since marker');
-  assert.equal(r.text, 'Nothing to change.');
+  assert.equal(await s.inList(lowScoreCard), s.irrelevant.id, 'stays: stored score 2 < min 4, no rescore');
+  assert.ok(!r.text.includes('back'), 'not restored');
 });
 
 test('restore candidate: config change after marker → rescored and restored', async () => {
@@ -662,12 +674,12 @@ test('I2: To apply card below min_score stays (score alone does not trigger move
   assert.equal(await s.inList(s.berlin), s.irrelevant.id, 'run column card moved for score');
 });
 
-test('I2: To apply card failing a filter rule IS moved to Irrelevant (filter applies)', async () => {
+test('I2: To apply card failing a filter rule stays — To apply is never in scope', async () => {
   const s = await setup();
   const toApplyCard = await s.card('5 · Acme — Editor', desc('k:ta-munich', 'Munich'), s.toApply.id);
   const r = await s.run();
-  assert.equal(await s.inList(toApplyCard), s.irrelevant.id, 'To apply card moved for filter failure');
-  assert.match(r.text, /To apply: out 1/);
+  assert.equal(await s.inList(toApplyCard), s.toApply.id, 'To apply card stays (not in scope)');
+  assert.deepEqual(s.fake.commentsOn(toApplyCard.id), [], 'no comment on To apply card');
 });
 
 // --- createCard fail-loud ---
@@ -726,7 +738,7 @@ test('Irrelevant scanned newest-first: newer card processed before older when bu
     Date.now = () => baseNow;
     const r1 = await s.run();
     Date.now = realNow; // restore for assertions and run 2
-    assert.match(r1.text, /not fully scanned.*run.*refilter.*again/si, 'run 1: partial scan');
+    assert.match(r1.text, /not yet checked.*ask again/si, 'run 1: partial scan');
     // With newest-first ordering, newCard (larger ID) is processed first.
     // Budget expires after it; oldCard is not reached.
     assert.equal(await s.inList(newCard), s.column.id, 'newer card restored in run 1');

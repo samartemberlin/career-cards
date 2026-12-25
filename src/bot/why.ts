@@ -71,7 +71,7 @@ function siteInSources(
   const SHARED_ATS_HOSTS = new Set([
     'boards.greenhouse.io', 'jobs.lever.co', 'jobs.ashbyhq.com',
     'jobs.workable.com', 'careers.smartrecruiters.com', 'share.recruitee.com',
-    'apply.workable.com',
+    'apply.workable.com', 'jobs.personio.de',
   ]);
   type NamedWithUrl = { name?: unknown; careers_url?: unknown; url?: unknown };
   const companies: NamedWithUrl[] = (plan.portals.tracked_companies as NamedWithUrl[] | undefined) ?? [];
@@ -82,14 +82,14 @@ function siteInSources(
       const parsed = new URL(rawUrl);
       const h = parsed.hostname.replace(/^www\./, '');
       if (host !== h && !host.endsWith(`.${h}`)) continue;
-      // For shared ATS hosts, also require the posting URL path to start with careers_url path.
+      // For shared ATS hosts, require a non-empty basePath to match the company slug.
+      // An empty path would match every company on that host.
       if (SHARED_ATS_HOSTS.has(h)) {
         const basePath = parsed.pathname.replace(/\/$/, '');
-        if (basePath) {
-          let jobPath: string;
-          try { jobPath = new URL(url).pathname; } catch { continue; }
-          if (!jobPath.startsWith(basePath + '/') && jobPath !== basePath) continue;
-        }
+        if (!basePath) continue; // empty path on a shared host cannot identify any company
+        let jobPath: string;
+        try { jobPath = new URL(url).pathname; } catch { continue; }
+        if (!jobPath.startsWith(basePath + '/') && jobPath !== basePath) continue;
       }
       return { found: true, note: (item.name as string | undefined) ?? host, keyword: false };
     } catch { /* skip */ }

@@ -48,7 +48,7 @@ export type CommandCtx = {
 };
 
 /** `uncounted`: no model call was made, so the reply does not count against a cap. */
-export type HandlerResult = { text: string; links?: string[]; uncounted?: true };
+export type HandlerResult = { text: string; links?: string[]; uncounted?: true; cursor?: string };
 export type Handler = (ctx: CommandCtx, args: unknown) => Promise<HandlerResult>;
 
 /** Parses the deferred line written by statusDesc, e.g. "Deferred: 3 (LinkedIn description cap: 2 · fetch cap: 1)". */

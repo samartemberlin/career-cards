@@ -35,7 +35,7 @@ This is a Trello automation rule you set up once (the bot can't create it):
 Cards already past To apply don't get it retroactively; add it by hand once. The rule runs only when a card enters To
 apply, well within the free plan's 250 automation runs a month.
 
-The `ℹ️ Run · 252 new · 1907 filtered · 120 deferred · 3 below min` card says: 252 cards written, 1907 jobs filtered out, 120 good candidates not reached this time (the card says why), 3 jobs scored below minimum and placed in Irrelevant.
+The `ℹ️ Run · 252 new · 3 below min · 1907 filtered · 120 deferred` card says: 252 cards written, 3 jobs scored below minimum and placed in Irrelevant, 1907 jobs filtered out before scoring, 120 good candidates not reached this time (the card says why).
 
 ## Talking to the bot
 
@@ -63,7 +63,7 @@ The nightly run also refreshes the board, so closed postings leave your run colu
 | `/bot would this card stay if I refilter?` | a job card | checks it against your Config as it is now; changes nothing |
 | `/bot why didn't I get https://…?` | anywhere | whether we search that site, which filter dropped the job, and what to change |
 | `/bot what other titles should I search?` | anywhere | job titles close to yours, to add to *Role names I'd take* |
-| `/bot refilter` | any Jobs card | applies your current Config to all run columns and To apply: cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. The reply sums up what moved and why |
+| `/bot refilter` | any Jobs card | applies your current Config to all run columns (not To apply): cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. The reply sums up what moved and why |
 
 A typical loop: ask *why do I see this card?* or say *not for me, …* → edit the Config card the bot names →
 `/bot refilter` → read the summary.

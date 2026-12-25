@@ -153,7 +153,7 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
   const allowedLinks = () => (allowed ??= d.api.card(a.cardId).then((c) => [...cardLinks(c, d.boards), ...linksIn(a.text)]));
 
   const post = async (masker: Masker, r: Reply): Promise<void> => {
-    const marker = { actionId: a.id, cls: r.cls };
+    const marker = { actionId: a.id, cls: r.cls, ...(r.cursor ? { cursor: r.cursor } : {}) };
     const links = [...(await allowedLinks()), ...(r.links ?? [])];
     let parts: string[];
     try {

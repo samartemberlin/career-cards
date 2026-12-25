@@ -17,7 +17,7 @@ run:  lock → config cards → compile cards → job keys → scan → dedup �
 | `serve`: webhooks, `/trigger/run`, gate, caps, job start | [serve.ts](../src/serve.ts), [app.ts](../src/serve/app.ts), [gate.ts](../src/serve/gate.ts), [dispatch.ts](../src/bot/dispatch.ts), [runs.ts](../src/serve/runs.ts), [northflank.ts](../src/serve/northflank.ts), [metrics.ts](../src/serve/metrics.ts) |
 | `run`: one run end to end; below-min jobs go to Irrelevant | [run-once.ts](../src/run/run-once.ts) |
 | `refresh`: checks whether posted jobs are still live; moves closed ones to Closed; runs To apply first, then run columns oldest-first | [refresh.ts](../src/run/refresh.ts) |
-| `refilter`: re-applies Config to run columns and Irrelevant; moves non-matching cards to Irrelevant and bot-moved ones back when they pass; re-scores only when Config changed since the card was created or last moved | [refilter.ts](../src/bot/refilter.ts), [refilter-marker.ts](../src/trello/refilter-marker.ts) |
+| `refilter`: re-applies Config to run columns (not To apply); moves non-matching cards to Irrelevant and bot-moved ones back when they pass; for cards with a stored score and no Config change since creation/last-move, the stored score is compared directly — no model call | [refilter.ts](../src/bot/refilter.ts), [refilter-marker.ts](../src/trello/refilter-marker.ts) |
 | Pipeline (ported from samjobs) | [src/pipeline/](../src/pipeline/) |
 | Trello: card formats, paced client | [cards.ts](../src/trello/cards.ts), [api.ts](../src/trello/api.ts), [client.ts](../src/trello/client.ts) |
 | Trello: scope guard | every Trello call is scoped to the user's three boards; writes into `Originals` throw — [scoped.ts](../src/trello/scoped.ts) |
@@ -50,8 +50,8 @@ No stage gets untrusted content, private data and a way out at once. Stage runne
 - Config lives on the user's Trello cards — edits apply next run without a commit; the repo holds no user data. [schema.ts](../src/config/schema.ts)
 - Memory is the key line on a card, open or archived — re-runs never duplicate, and no other state exists. [cards.ts](../src/trello/cards.ts)
 - Key derivation and the `samjobs-key:` prefix are kept — migrated history keeps deduplicating. [keys.ts](../src/pipeline/keys.ts)
-- No score in the description — one source of truth, visible on the board. [cards.ts](../src/trello/cards.ts)
-- Jobs at or above `min_score` get a card in the run column; below-minimum jobs go directly into Irrelevant with a refilter marker so `@bot refilter` can restore them if the score threshold is later lowered. [process.ts](../src/run/process.ts), [refilter-marker.ts](../src/trello/refilter-marker.ts)
+- Score is in the title (always visible on the board) and in a `**Score:** n/10` trace line in the description head (read by refilter to avoid re-scoring when nothing changed). [cards.ts](../src/trello/cards.ts)
+- Jobs at or above `min_score` get a card in the run column; below-minimum jobs go directly into Irrelevant with a refilter marker. Because the card's description carries a `**Score:** n/10` trace line, refilter can restore them without a model call if `min_score` is later lowered past the stored score. [process.ts](../src/run/process.ts), [refilter-marker.ts](../src/trello/refilter-marker.ts)
 - List moves and title edits are not feedback; `@bot` questions never change cards. [catalogue.ts](../src/bot/catalogue.ts)
 - A Trello automation rule triggers the run — nothing polls, and the user edits the schedule in Trello. [app.ts](../src/serve/app.ts)
 - Each user runs from a private repo created from the public template — separation of data, tokens and quota; code stays cloud-neutral. [template/README.md](../template/README.md), [relay/README.md](../relay/README.md), [DEPLOY.md](../DEPLOY.md)
@@ -60,7 +60,7 @@ No stage gets untrusted content, private data and a way out at once. Stage runne
 - The user writes free text, a model turns it into rules once per run, code applies them — the model's output is checked by a strict schema and shown back as the run's reading; the bot's own prompts use the cards' words without a model call. [src/compile/](../src/compile/)
 - Masking with placeholders replaces samjobs' employer rewriting — users score on their own accounts; employers matter for fit. [privacy.ts](../src/privacy.ts)
 - Router output is a strict zod union of catalogue ids with closed args — a forged action fails validation. [catalogue.ts](../src/bot/catalogue.ts)
-- A typed `@bot <verb>` counts as confirmation — the user named the action; only router picks need `yes`. [catalogue.ts](../src/bot/catalogue.ts)
+- A typed `@bot <verb>` counts as confirmation — the user named the action; router picks act immediately without a `yes` step. [catalogue.ts](../src/bot/catalogue.ts)
 - Model calls run `claude` as a child with an explicit env, own cwd and fixed tool flags — no secret or tool leaks in. [llm.ts](../src/pipeline/llm.ts)
 - No prompt-injection classifier — containment by stage capabilities is the defence. [injection.test.ts](../test/bot/injection.test.ts)
 - zod at data boundaries (config cards, model JSON) — one schema is both runtime check and type. [schema.ts](../src/config/schema.ts)

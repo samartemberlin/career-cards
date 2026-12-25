@@ -39,7 +39,7 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 | Template repo, relay, onboarding tool | [template/](../template/), [relay/](../relay/), [onboard.ts](../tools/onboard.ts) ([plan](../tools/onboard/plan.ts), [apply](../tools/onboard/apply.ts)) |
 | Migration from samjobs | planned (PR 6) |
 | Router: `why-here`, `would-pass`, `not-for-me`, `similar-titles`, `explain_filter`; plain-word questions; `help` shows example sentences | [router.ts](../src/bot/router.ts), [tune.ts](../src/bot/tune.ts), [why.ts](../src/bot/why.ts), [stages/](../src/bot/stages/) |
-| `refilter`: applies the current Profiles board + min score to every open run column and To apply; moves non-matching cards to Irrelevant and restores its own moves when they pass again | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
+| `refilter`: applies the current Profiles board + min score to every open run column (not To apply); moves non-matching cards to Irrelevant and restores its own moves when they pass again | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
 
 ## Key scenarios
 
@@ -47,8 +47,8 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 1. A Trello automation rule POSTs to `/trigger/run` at the user's chosen time; `serve` starts `run`.
 2. `run` takes the run lock (a held lock exits without running), validates config cards, compiles the Profiles cards (a card it cannot use stops the run, naming the card), loads every job key on the Jobs board.
 3. Scan, drop known keys, filter, fetch descriptions, filter again, extract facts, score up to the cap.
-4. Check whether jobs already on the board are still live (`refresh`); closed postings move to Closed.
-5. Create a column named by start time: summary card, then job cards best first. Jobs at or above `min_score` go in the column; below-minimum jobs go directly to Irrelevant with a refilter marker.
+4. Create a column named by start time: summary card, then job cards best first. Jobs at or above `min_score` go in the column; below-minimum jobs go directly to Irrelevant with a refilter marker.
+5. Check whether jobs already on the board are still live (`refresh`); closed postings move to Closed.
 6. Archive the cards of run columns the user archived. Write one status card, `✅` or `❌`, on top of System › Runs.
 7. Jobs not scored (quota, cap) get no card and are picked up next run.
 
