@@ -516,3 +516,35 @@ test('refilter dispatch roundtrip: /bot refilter acts at once, moves the dropped
   assert.ok(irrelevantList, 'Irrelevant list exists');
   assert.equal(after.idList, irrelevantList!.id, 'Munich card moved to Irrelevant');
 });
+
+test('a refilter the router picks carries its cursor: a finished pass writes done, so the next refilter starts fresh', async () => {
+  const RUN_LIST_ID = 'fa4e00000000000000000010'; // Nov 9 · 01:00 from jobs recording
+  const COMPILE_JSON = JSON.stringify({
+    places: { anywhere: true, keep: [], drop: ['Munich'] },
+    employment: { keep: ['full_time'], remote_only: [] },
+    linkedin_locations: [],
+    company_exclude: [], text_exclude: [], languages: {}, years_experience: null,
+    profiles: [{ name: 'Content editor', search_terms: ['editor'], title_include: ['editor', 'writer'], title_exclude: [],
+      examples: [{ role: 'Content editor', score: 8 }, { role: 'Writer', score: 7 }, { role: 'Sales clerk', score: 1 }] }],
+    unused: [], problems: [],
+  });
+  const s = await setup((stage) => {
+    if (stage === 'router') return JSON.stringify({ reply: '', action: { id: 'refilter_column', args: {} } });
+    if (stage === '') return COMPILE_JSON;
+    return JSON.stringify({ key: 'unknown', score: 7, reason: 'fake', flags: [] });
+  });
+  // A partial static refilter stopped inside the run column.
+  const partial = formatMarker({ actionId: newId(), cls: 'model', refilter: `${RUN_LIST_ID}.${'0'.repeat(24)}` });
+  s.fake.addComment(JOB_CARD, s.deps.me, `1 card not checked yet; ask again to continue.\n${partial}`, new Date(NOW.getTime() - 3_600_000));
+
+  const { posted } = await say(s, '@samplebot I changed my profile, apply it');
+  assert.equal(parseMarker(posted.at(-1)!)?.refilter, 'done', 'the router reply records the finished pass');
+
+  const munich = await s.api.createCard({
+    idList: RUN_LIST_ID, name: '5 · Acme — Writer', pos: 'bottom',
+    desc: jobCardDesc({ key: 'k:router-munich', url: 'https://jobs.example.com/rm', company: 'Acme', title: 'Writer', location: 'Munich', jd: 'Write.' }).desc,
+  });
+  await say(s, '/bot refilter');
+  const irrelevant = (await s.api.lists(BOARDS.jobs, 'open')).find((l) => l.name === 'Irrelevant')!;
+  assert.equal((await s.api.card(munich.id)).idList, irrelevant.id, 'fresh pass reaches the run column again');
+});

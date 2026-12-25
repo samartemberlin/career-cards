@@ -102,8 +102,8 @@ export async function handleFreeText(ctx: CommandCtx, t: Trigger): Promise<Handl
   if (ctx.signal.aborted) return { text: TIMEOUT_REPLY };
   try {
     // The router call already counts, so a handler's `uncounted` doesn't apply here: it only keeps the class `model`.
-    const { text, links } = await handler(ctx, action.args);
-    return { text, ...(links ? { links } : {}) };
+    const { text, links, refilter } = await handler(ctx, action.args);
+    return { text, ...(links ? { links } : {}), ...(refilter ? { refilter } : {}) };
   } catch (e) {
     if (ctx.signal.aborted) return { text: TIMEOUT_REPLY };
     ctx.log(`handler ${spec.id} failed on ${ctx.action.id}: ${(e instanceof Error ? `${e.name}: ${e.message}` : String(e)).split('\n')[0]}`);

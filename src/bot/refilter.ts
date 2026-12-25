@@ -23,15 +23,15 @@ import { escapeText } from './reply.ts';
 import { MASKING_REPLY, QUOTA_REPLY } from './stages/call.ts';
 import { stageOpts } from './stages/handler.ts';
 
-/**
- * Overall cap from handler entry to reply, well inside the dispatcher's 300 s comment timeout.
- * Planning and apply each cap at the earlier of their own budget and this deadline.
- */
+/** Overall cap from handler entry to reply, well inside the dispatcher's 300 s comment timeout. */
 export const HANDLER_BUDGET_MS = 240_000;
-/** Stops starting writes this long after compile and planning finish, inside the comment's 5-minute timeout. */
-export const APPLY_BUDGET_MS = 180_000;
-/** Stops scanning columns after this long; partial run is reported and the user reruns. */
-export const PLAN_BUDGET_MS = 120_000;
+/**
+ * Planning and scoring stop this long before the overall deadline, so the moves of the chunk in hand still fit.
+ * Moves stop at the overall deadline.
+ */
+export const MOVE_RESERVE_MS = 60_000;
+/** Cards planned, scored and moved together; a chunk is finished before the next starts. */
+export const CHUNK = 20;
 const EXAMPLES = 3;
 const EVIDENCE_MAX = 120;
 
@@ -193,7 +193,7 @@ const position = (s: Slot) => `${s.list.id}.${s.card.id}`;
  * A reply with `refilter=done`, or none at all, means start fresh. Only the bot's own markers count.
  */
 async function readCursor(ctx: CommandCtx): Promise<string | null> {
-  const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+  const since = new Date(ctx.now.getTime() - 7 * 24 * 3600 * 1000).toISOString();
   const comments = [
     ...await ctx.api.boardComments(ctx.boards.jobs, { since }),
     ...await ctx.api.boardComments(ctx.boards.system, { since }),
@@ -248,7 +248,6 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   const irrelevant = { id: jobLists['Irrelevant'], name: 'Irrelevant' };
   const lists = [...runCols.map((l) => ({ id: l.id, name: l.name })), irrelevant];
 
-  const planDeadline = Math.min(Date.now() + PLAN_BUDGET_MS, overallDeadline);
   const slots: Slot[] = [];
   for (const [at, list] of lists.entries()) {
     const cards = [...await ctx.api.listCards(list.id)].sort((a, b) => (a.id < b.id ? 1 : -1));
@@ -263,7 +262,7 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   const oldest = todo.reduce((t, s) => Math.min(t, cardCreatedAt(s.card.id).getTime()), Date.now());
   const edits = todo.length ? await profileEdits(ctx, new Date(oldest)) : [];
 
-  // --- Plan: every card up to `cut` gets a decision; the rest wait for the next refilter ---
+  // Every card before `cut` is finished; the rest wait for the next refilter.
   let cut = todo.length;
   let badHistory = 0;
   let archivedOrigin = 0;
@@ -295,96 +294,103 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
     if (needsRescore(st, edits)) return { kind: 'score', to };
     return st.score! >= minScore ? { kind: 'back', to, score: st.score! } : null;
   };
-  for (const [i, slot] of todo.entries()) {
-    if (Date.now() >= planDeadline || ctx.signal.aborted) { cut = i; break; }
-    plans.push(await planCard(slot));
-  }
-
-  // --- Score the cards whose stored score is missing or older than a Profiles edit ---
-  let scoreErrors = 0;
-  const queued = plans.flatMap((p, i) => (p?.kind === 'score' ? [i] : []));
-  if (queued.length > 0) {
-    const { llm, log, call } = stageOpts(ctx);
-    let scoreCtx;
-    try {
-      scoreCtx = buildScoreContext({ user: cfg, profile: { rubric, cv: cfg.sharedCv }, llm, translateTitle: false });
-    } catch (e) {
-      if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message), uncounted: true };
-      throw e;
-    }
-    // Half the apply budget scores; the other half writes.
-    const scoringDeadline = Math.min(Date.now() + Math.floor(APPLY_BUDGET_MS / 2), overallDeadline);
-    const result = await scoreAll(scoreCtx, queued.map((i) => todo[i]!.job), { call, deadline: scoringDeadline, log });
-    scoreErrors = result.errors.length;
-    const scores = new Map(result.results.map((r) => [r.key, r.score]));
-    for (const i of queued) {
-      const p = plans[i] as { kind: 'score'; to?: { id: string; name: string } };
-      const score = scores.get(todo[i]!.job.key);
-      if (score === undefined) {
-        // Stopped early (time, quota): this card and the rest wait. A plain scoring error leaves the card.
-        if (result.aborted && i < cut) cut = i;
-        plans[i] = null;
-      } else if (p.to) {
-        plans[i] = score >= minScore ? { kind: 'back', to: p.to, score } : null;
-      } else {
-        plans[i] = score < minScore ? { kind: 'out', reason: scoreReason(score) } : null;
-      }
-    }
-  }
-
-  // --- Apply, in the same order, so everything before `cut` is done ---
+  const workDeadline = overallDeadline - MOVE_RESERVE_MS;
   const byList = new Map<string, ListCounts>();
   const counts = (l: { id: string; name: string }) => {
     const e = byList.get(l.id) ?? { name: l.name, out: 0, back: 0 };
     byList.set(l.id, e);
     return e;
   };
-  const applyDeadline = Math.min(Date.now() + APPLY_BUDGET_MS, overallDeadline);
   const reasons: { reason: string }[] = [];
+  let scoreErrors = 0;
   let applyFailed = 0;
+  let scoreCtx: ReturnType<typeof buildScoreContext> | undefined;
 
-  for (let i = 0; i < cut; i++) {
-    const p = plans[i];
-    if (!p || p.kind === 'score') continue;
-    if (Date.now() >= applyDeadline || ctx.signal.aborted) { cut = i; break; }
-    const { card, list } = todo[i]!;
-    try {
-      // Re-read right before writing (invariant 13).
-      const fresh = await ctx.api.card(card.id);
-      if (fresh.closed || fresh.idList !== list.id) continue;
-      const comments = await ctx.api.cardComments(card.id, { pageSize: 1000 });
-      const listChanges = await ctx.api.cardListActions(card.id);
-      if (p.kind === 'out') {
-        if (userRescued(comments, listChanges, me)) continue;
-        await ctx.api.comment(card.id, moveMarker(reasonFragment(p.reason), list.id));
-        await ctx.api.moveCard(card.id, irrelevant.id);
-        counts(list).out++;
-        reasons.push({ reason: p.reason });
-      } else {
-        if (!botPlacedInIrrelevant(comments, listChanges, me, irrelevant.id)) continue;
-        // Move first so a comment failure cannot leave the card stuck in Irrelevant.
-        await ctx.api.moveCard(card.id, p.to.id);
-        counts(p.to).back++;
-        try {
-          await ctx.api.comment(card.id, moveBackMarker(p.score));
-        } catch (ce) {
-          if (isGuardError(ce)) throw ce;
-          ctx.log(`refilter move-back comment ${card.id} failed: ${message(ce)}`);
-        }
-      }
-    } catch (e) {
-      if (isGuardError(e)) {
-        ctx.log(`refilter stopped by the guard at ${card.id}: ${message(e)}`);
+  // Chunks of the fixed order, each planned, scored and moved before the next, so `cut` only moves forward.
+  // The run's first card is always finished whatever the clock says: every refilter makes progress.
+  let next = 0;
+  while (next < cut) {
+    const start = next;
+    while (next < todo.length && next - start < CHUNK) {
+      if (ctx.signal.aborted || (next > 0 && Date.now() >= workDeadline)) break;
+      plans[next] = await planCard(todo[next]!);
+      next++;
+    }
+    if (next === start) { cut = start; break; }
+
+    const queued: number[] = [];
+    for (let i = start; i < next; i++) if (plans[i]?.kind === 'score') queued.push(i);
+    if (queued.length > 0) {
+      const { llm, log, call } = stageOpts(ctx);
+      try {
+        scoreCtx ??= buildScoreContext({ user: cfg, profile: { rubric, cv: cfg.sharedCv }, llm, translateTitle: false });
+      } catch (e) {
+        if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message), uncounted: true };
         throw e;
       }
-      ctx.log(`refilter ${p.kind === 'out' ? 'move-out' : 'move-back'} ${card.id} failed: ${message(e)}`);
-      applyFailed++;
+      const deadline = start === 0 ? Math.max(workDeadline, Date.now()) : workDeadline;
+      const result = await scoreAll(scoreCtx, queued.map((i) => todo[i]!.job), { call, deadline, log });
+      scoreErrors += result.errors.length;
+      const scores = new Map(result.results.map((r) => [r.key, r.score]));
+      for (const i of queued) {
+        const p = plans[i] as { kind: 'score'; to?: { id: string; name: string } };
+        const score = scores.get(todo[i]!.job.key);
+        if (score === undefined) {
+          // Stopped early (time, quota): this card and the rest wait. A plain scoring error leaves the card.
+          if (result.aborted && i < next) next = i;
+          plans[i] = null;
+        } else if (p.to) {
+          plans[i] = score >= minScore ? { kind: 'back', to: p.to, score } : null;
+        } else {
+          plans[i] = score < minScore ? { kind: 'out', reason: scoreReason(score) } : null;
+        }
+      }
     }
+
+    for (let i = start; i < next; i++) {
+      const p = plans[i];
+      if (!p || p.kind === 'score') continue;
+      if (ctx.signal.aborted || (i > 0 && Date.now() >= overallDeadline)) { next = i; break; }
+      const { card, list } = todo[i]!;
+      try {
+        // Re-read right before writing (invariant 13).
+        const fresh = await ctx.api.card(card.id);
+        if (fresh.closed || fresh.idList !== list.id) continue;
+        const comments = await ctx.api.cardComments(card.id, { pageSize: 1000 });
+        const listChanges = await ctx.api.cardListActions(card.id);
+        if (p.kind === 'out') {
+          if (userRescued(comments, listChanges, me)) continue;
+          await ctx.api.comment(card.id, moveMarker(reasonFragment(p.reason), list.id));
+          await ctx.api.moveCard(card.id, irrelevant.id);
+          counts(list).out++;
+          reasons.push({ reason: p.reason });
+        } else {
+          if (!botPlacedInIrrelevant(comments, listChanges, me, irrelevant.id)) continue;
+          // Move first so a comment failure cannot leave the card stuck in Irrelevant.
+          await ctx.api.moveCard(card.id, p.to.id);
+          counts(p.to).back++;
+          try {
+            await ctx.api.comment(card.id, moveBackMarker(p.score));
+          } catch (ce) {
+            if (isGuardError(ce)) throw ce;
+            ctx.log(`refilter move-back comment ${card.id} failed: ${message(ce)}`);
+          }
+        }
+      } catch (e) {
+        if (isGuardError(e)) {
+          ctx.log(`refilter stopped by the guard at ${card.id}: ${message(e)}`);
+          throw e;
+        }
+        ctx.log(`refilter ${p.kind === 'out' ? 'move-out' : 'move-back'} ${card.id} failed: ${message(e)}`);
+        applyFailed++;
+      }
+    }
+    if (next < todo.length && next - start < CHUNK) { cut = next; break; }
   }
   if (applyFailed > 0) ctx.log(`refilter: ${applyFailed} failed; see the service log`);
 
   const unchecked = todo.length - cut;
-  const next = cut === todo.length ? 'done' : cut > 0 ? position(todo[cut - 1]!) : (from ?? 'done');
+  const resumeAt = cut === todo.length ? 'done' : cut > 0 ? position(todo[cut - 1]!) : (from ?? 'done');
   const text = buildReply(byList, reasons, { errors: scoreErrors, unchecked, applyFailed, badHistory, archivedOrigin });
-  return { text, refilter: next };
+  return { text, refilter: resumeAt };
 }

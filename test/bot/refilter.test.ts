@@ -6,7 +6,10 @@ import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { TMember } from '../../src/trello/api.ts';
 import type { CommandCtx, HandlerResult } from '../../src/bot/handlers.ts';
 import { formatMarker } from '../../src/bot/marker.ts';
-import { APPLY_BUDGET_MS, HANDLER_BUDGET_MS, PLAN_BUDGET_MS, refilterColumn } from '../../src/bot/refilter.ts';
+import { CHUNK, HANDLER_BUDGET_MS, MOVE_RESERVE_MS, refilterColumn } from '../../src/bot/refilter.ts';
+
+/** Past this, planning and scoring stop; moves may still run. */
+const WORK_MS = HANDLER_BUDGET_MS - MOVE_RESERVE_MS;
 import {
   MOVE_TO_IRRELEVANT_MARKER, MOVE_BACK_MARKER, moveMarker, parseMoveMarkerOrigin,
   isMoveToIrrelevantMarker, movedToIrrelevantByBot, newestMoveMarker, createdInIrrelevantByBot, markerScore,
@@ -206,8 +209,8 @@ test('createdInIrrelevantByBot: true when bot createCard into irrelevant + marke
 
 test('budget constants are exported', () => {
   assert.equal(typeof HANDLER_BUDGET_MS, 'number');
-  assert.equal(typeof APPLY_BUDGET_MS, 'number');
-  assert.equal(typeof PLAN_BUDGET_MS, 'number');
+  assert.ok(MOVE_RESERVE_MS > 0 && MOVE_RESERVE_MS < HANDLER_BUDGET_MS);
+  assert.ok(CHUNK > 0);
 });
 
 test('filter-failing card is moved to Irrelevant with comment, comment posted before move', async () => {
@@ -431,7 +434,7 @@ test('planning budget partial: reply mentions partial scan', async () => {
     firstListDone = true;
     return result;
   };
-  Date.now = () => firstListDone ? baseNow + PLAN_BUDGET_MS + 1 : baseNow;
+  Date.now = () => firstListDone ? baseNow + WORK_MS + 1 : baseNow;
 
   try {
     const r = await s.run();
@@ -805,7 +808,7 @@ function stopPlanAfter(s: Awaited<ReturnType<typeof setup>>, n: number) {
   const read: string[] = [];
   (s.api as unknown as Record<string, unknown>).cardComments = async (id: string, o: unknown) => {
     read.push(id);
-    if (read.length === n) Date.now = () => base + PLAN_BUDGET_MS + 1;
+    if (read.length === n) Date.now = () => base + WORK_MS + 1;
     return (realComments as (id: string, o: unknown) => Promise<unknown>)(id, o);
   };
   return { read, restore: () => { Date.now = realNow; (s.api as unknown as Record<string, unknown>).cardComments = realComments; } };
@@ -927,7 +930,7 @@ test('rescued card in To apply is untouched', async () => {
 test('scoring window cut: unscored cards are reported, never "Nothing to change."', async () => {
   const realNow = Date.now;
   const base = realNow();
-  const s = await setup({ score: () => { Date.now = () => base + APPLY_BUDGET_MS; return 7; } });
+  const s = await setup({ score: () => { Date.now = () => base + WORK_MS + 1; return 7; } });
   s.loosen();
   await s.clearDefaults();
   const cards = [];
@@ -957,4 +960,64 @@ test('markerScore reads only code-written scores, never evidence quoted from a j
   assert.equal(markerScore(MOVE_BACK_MARKER), null, 'old move-back carries no score');
   assert.equal(markerScore(moveMarker('TITLE_EXCLUDE: "SCORE_BELOW_MIN: "9/10""', LIST_ID)), null);
   assert.equal(markerScore(`user text\n${MOVE_BACK_MARKER} · score 8/10`), null);
+});
+
+// --- NI3: one overall deadline; every refilter finishes at least one card ---
+
+/** Consecutive refilters on a virtual clock until one says `done`; returns each run's cursor and moves. */
+async function untilDone(s: Awaited<ReturnType<typeof setup>>, clock: { t: number }, maxRuns: number) {
+  const realNow = Date.now;
+  Date.now = () => clock.t;
+  const runs: { refilter: string; out: number }[] = [];
+  try {
+    for (let i = 0; i < maxRuns; i++) {
+      const r = await s.run();
+      runs.push({ refilter: r.refilter!, out: Number(/out (\d+)/.exec(r.text)?.[1] ?? 0) });
+      await s.reply(r);
+      clock.t += 60_000;
+      if (r.refilter === 'done') break;
+    }
+  } finally { Date.now = realNow; }
+  return runs;
+}
+
+/** Cursors strictly advance in refilter's order: run column first, then Irrelevant; newest card first. */
+function assertForward(runs: { refilter: string }[], order: string[]) {
+  assert.equal(runs.at(-1)!.refilter, 'done', `finished: ${JSON.stringify(runs)}`);
+  let last: [number, string] = [-1, ''];
+  for (const r of runs.slice(0, -1)) {
+    const [list, card] = r.refilter.split('.') as [string, string];
+    const at = order.indexOf(list);
+    assert.ok(at >= 0, r.refilter);
+    assert.ok(at > last[0] || (at === last[0] && card < last[1]), `cursor moves strictly forward: ${JSON.stringify(runs)}`);
+    last = [at, card];
+  }
+}
+
+test('large board after a Profiles edit, slow model: each refilter moves the cursor forward until done', async () => {
+  const clock = { t: Date.now() };
+  const s = await setup({
+    compile: () => { clock.t += 30_000; return ANYWHERE; },
+    score: () => { clock.t += 20_000; return 1; },
+  });
+  await s.clearDefaults();
+  for (let i = 0; i < 2 * CHUNK + 5; i++) await s.card('Acme — Editor', desc(`k:big${i}`, 'Berlin'));
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  const runs = await untilDone(s, clock, 30);
+  assert.ok(runs.length > 2, 'the board takes several refilters');
+  assertForward(runs, [s.column.id, s.irrelevant.id]);
+  assert.equal(runs.reduce((n, r) => n + r.out, 0), 2 * CHUNK + 5, 'every card moved once');
+});
+
+test('compile alone past the work window: each refilter still finishes one card', async () => {
+  const clock = { t: Date.now() };
+  const s = await setup({
+    compile: () => { clock.t += HANDLER_BUDGET_MS - 10_000; return ANYWHERE; },
+    score: () => { clock.t += 20_000; return 1; },
+  });
+  await s.clearDefaults();
+  for (let i = 0; i < 4; i++) await s.card('Acme — Editor', desc(`k:slow${i}`, 'Berlin'));
+  const runs = await untilDone(s, clock, 10);
+  assertForward(runs, [s.column.id, s.irrelevant.id]);
+  assert.equal(runs.reduce((n, r) => n + r.out, 0), 4);
 });
