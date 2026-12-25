@@ -4,11 +4,15 @@ import { createTrelloClient } from '../../src/trello/client.ts';
 import { scopeUserBoards } from '../../src/trello/scoped.ts';
 import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { TMember } from '../../src/trello/api.ts';
-import type { CommandCtx } from '../../src/bot/handlers.ts';
-import { APPLY_BUDGET_MS, HANDLER_BUDGET_MS, PLAN_BUDGET_MS, refilterColumn } from '../../src/bot/refilter.ts';
+import type { CommandCtx, HandlerResult } from '../../src/bot/handlers.ts';
+import { formatMarker } from '../../src/bot/marker.ts';
+import { CHUNK, FIRST_CARD_MIN_MS, HANDLER_BUDGET_MS, MOVE_RESERVE_MS, refilterColumn } from '../../src/bot/refilter.ts';
+
+/** Past this, planning and scoring stop; moves may still run. */
+const WORK_MS = HANDLER_BUDGET_MS - MOVE_RESERVE_MS;
 import {
   MOVE_TO_IRRELEVANT_MARKER, MOVE_BACK_MARKER, moveMarker, parseMoveMarkerOrigin,
-  isMoveToIrrelevantMarker, movedToIrrelevantByBot, newestMoveMarker, createdInIrrelevantByBot,
+  isMoveToIrrelevantMarker, movedToIrrelevantByBot, newestMoveMarker, createdInIrrelevantByBot, markerScore,
 } from '../../src/trello/refilter-marker.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { UserConfig } from '../../src/config/schema.ts';
@@ -24,6 +28,11 @@ const BOARDS: UserBoards = { jobs: 'fa4e00000000000000000005', profiles: 'fa4e00
 const USER: TMember = { id: 'fa4e0000000000000000a001', username: 'usera' };
 const START = '2026-11-17T01:00:00.000Z';
 const COLUMN = 'Nov 17 · 01:00';
+// FakeTrello IDs encode far-future timestamps (~2103); a config change must be AFTER that
+// for configChangedSince(cardCreatedAt(id)) to return true. Marker comments use fake._now = 2026-01-01.
+const FAR_FUTURE = '2200-01-01T00:00:00.000Z';
+// Reply comments must fall inside refilter's 7-day look-back and sort after each other.
+const REPLY_CLOCK = new Date(Date.now()).toISOString();
 
 const cfg: UserConfig = testConfig({
   settings: {
@@ -48,6 +57,10 @@ const ANYWHERE: Compiled = { ...BERLIN_ONLY, places: { anywhere: true, keep: [],
 const desc = (key: string, location: string, title = 'Editor') =>
   jobCardDesc({ key, url: `https://jobs.example.com/${key}`, company: 'Acme', title, location, jd: 'Write and edit.' }).desc;
 
+// desc with a score trace line, as written by the run process
+const descWithScore = (key: string, location: string, score: number, min = 4) =>
+  jobCardDesc({ key, url: `https://jobs.example.com/${key}`, company: 'Acme', title: 'Editor', location, jd: 'Write and edit.', trace: { profile: 'Default', foundBy: 'title', passed: ['location'], score, min } }).desc;
+
 async function setup(o: {
   compile?: () => CompileReply;
   starter?: RunStarter;
@@ -55,6 +68,7 @@ async function setup(o: {
 } = {}) {
   const fake = new FakeTrello();
   let compiled: CompileReply = BERLIN_ONLY;
+  let current = cfg;
   const llm = fakeLlm({
     score: o.score ?? (() => 7),
     compile: o.compile ?? (() => compiled),
@@ -74,10 +88,10 @@ async function setup(o: {
   const munich = await card('6 · Acme — Editor', desc('k:munich', 'Munich'));
 
   const ctx = (o2: { cardId?: string } = {}): CommandCtx => ({
-    api, boards: BOARDS, me, settings: cfg.settings,
+    api, boards: BOARDS, me, settings: current.settings,
     action: { id: 'fa4e00000000000000000a11', authorId: USER.id, text: '/bot refilter', cardId: o2.cardId ?? status.id, boardId: BOARDS.system, date: new Date(), author: USER.username },
     now: new Date('2026-11-17T12:00:00Z'),
-    config: async () => cfg,
+    config: async () => current,
     starter: o.starter ?? { isRunning: async () => false, start: async () => {} },
     net: { fetchJd: async () => null, checkOpen: async () => ({ verdict: 'open' as const, reason: 'live' }) },
     log: () => {}, env: fakeLlmEnv, call: { fetchImpl: llm.fetchImpl, retries: 0 },
@@ -85,9 +99,19 @@ async function setup(o: {
   });
   const run = (o2: Parameters<typeof ctx>[0] = {}) => refilterColumn(ctx(o2), {});
   const inList = async (c: { id: string }) => (await raw.card(c.id)).idList;
+  // What dispatch does with the result: post it on the trigger card with the bot's marker last.
+  let replies = 0;
+  const reply = async (r: HandlerResult, cardId = status.id) => {
+    fake.setNow(new Date(Date.parse(REPLY_CLOCK) + ++replies * 60_000));
+    const marker = formatMarker({ actionId: 'fa4e00000000000000000a11', cls: 'model', ...(r.refilter ? { refilter: r.refilter } : {}) });
+    await raw.comment(cardId, `${r.text}\n${marker}`);
+  };
+  const scoring = () => llm.requests.filter((q) => q.system.includes('You score job postings')).length;
   return {
     fake, raw, api, me, llm, ctx, run, status, column, toApply, irrelevant, summary, berlin, munich, card,
-    inList, loosen: () => { compiled = ANYWHERE; },
+    inList, reply, scoring, loosen: () => { compiled = ANYWHERE; },
+    setMin: (n: number) => { current = { ...cfg, settings: { ...cfg.settings, min_score: n } }; },
+    clearDefaults: async () => { await raw.setCardClosed(berlin.id, true); await raw.setCardClosed(munich.id, true); },
   };
 }
 
@@ -185,8 +209,8 @@ test('createdInIrrelevantByBot: true when bot createCard into irrelevant + marke
 
 test('budget constants are exported', () => {
   assert.equal(typeof HANDLER_BUDGET_MS, 'number');
-  assert.equal(typeof APPLY_BUDGET_MS, 'number');
-  assert.equal(typeof PLAN_BUDGET_MS, 'number');
+  assert.ok(MOVE_RESERVE_MS > 0 && MOVE_RESERVE_MS < HANDLER_BUDGET_MS);
+  assert.ok(CHUNK > 0);
 });
 
 test('filter-failing card is moved to Irrelevant with comment, comment posted before move', async () => {
@@ -229,12 +253,14 @@ test('no change: returns nothing-to-change', async () => {
   assert.equal(r.text, 'Nothing to change.');
 });
 
-test('To apply card is included in scope', async () => {
+test('To apply card is never touched (not in refilter scope)', async () => {
   const s = await setup();
+  // A Munich card in To apply (would fail BERLIN_ONLY filter) must stay — To apply is not in scope.
   const toApplyCard = await s.card('6 · Acme — Editor', desc('k:munich-ta', 'Munich'), s.toApply.id);
   const r = await s.run();
-  assert.equal(await s.inList(toApplyCard), s.irrelevant.id, 'To apply card moved to Irrelevant');
-  assert.match(r.text, /To apply: out 1/);
+  assert.equal(await s.inList(toApplyCard), s.toApply.id, 'To apply card stays (not in scope)');
+  assert.ok(!r.text.includes('To apply'), 'reply does not mention To apply');
+  assert.deepEqual(s.fake.commentsOn(toApplyCard.id), [], 'no comment on To apply card');
 });
 
 test('card moved to Irrelevant by bot moves back when it passes again', async () => {
@@ -242,8 +268,9 @@ test('card moved to Irrelevant by bot moves back when it passes again', async ()
   // First run: move munich to Irrelevant.
   await s.run();
   assert.equal(await s.inList(s.munich), s.irrelevant.id);
-  // Loosen filter and run again: munich passes, comes back.
+  // Loosen filter; add config change so restore candidate is rescored.
   s.loosen();
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
   const r = await s.run();
   assert.equal(await s.inList(s.munich), s.column.id, 'munich restored to origin list');
   assert.match(r.text, new RegExp(`${COLUMN}: back 1`));
@@ -263,6 +290,7 @@ test('score-based rejection: card passing filter but score < min_score moved to 
   // LLM returns score 2 (below min_score 4) for berlin.
   const s = await setup({ score: (key) => key.includes('berlin') ? 2 : 7 });
   s.loosen(); // No filter rejects, only score
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE); // triggers scoring for pass items
   const r = await s.run();
   assert.equal(await s.inList(s.berlin), s.irrelevant.id, 'berlin moved out due to score');
   assert.match(r.text, /score below your minimum/);
@@ -385,8 +413,9 @@ test('card in Irrelevant moved back only to its recorded origin list', async () 
   const marker = s.fake.commentsOn(s.munich.id)[0]!;
   const originListId = parseMoveMarkerOrigin(marker);
   assert.equal(originListId, s.column.id, 'origin list recorded in marker');
-  // After loosening, run again: munich goes back to column, not to toApply or Irrelevant.
+  // After loosening + config change, run again: munich goes back to column.
   s.loosen();
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
   await s.run();
   assert.equal(await s.inList(s.munich), s.column.id);
 });
@@ -405,11 +434,11 @@ test('planning budget partial: reply mentions partial scan', async () => {
     firstListDone = true;
     return result;
   };
-  Date.now = () => firstListDone ? baseNow + PLAN_BUDGET_MS + 1 : baseNow;
+  Date.now = () => firstListDone ? baseNow + WORK_MS + 1 : baseNow;
 
   try {
     const r = await s.run();
-    assert.match(r.text, /not fully scanned.*run.*refilter.*again/si);
+    assert.match(r.text, /not checked yet.*ask again/si);
   } finally {
     Date.now = realNow;
     (s.api as unknown as Record<string, unknown>).listCards = realListCards;
@@ -447,6 +476,7 @@ test('move-back: moveCard (PUT) before comment (POST) so a comment failure canno
   const s = await setup();
   await s.run();
   s.loosen();
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
   await s.run();
   assert.equal(await s.inList(s.munich), s.column.id, 'restored');
   // Writes on munich across both runs: [POST, PUT, PUT, POST]
@@ -459,7 +489,7 @@ test('move-back: moveCard (PUT) before comment (POST) so a comment failure canno
   assert.ok(putIdx < postIdx, 'moveCard (PUT) before move-back comment (POST)');
   // The card carries the move-back comment.
   const comments = s.fake.commentsOn(s.munich.id);
-  assert.ok(comments.some((t) => t === MOVE_BACK_MARKER), 'move-back marker comment found on card');
+  assert.ok(comments.some((t) => t.startsWith(MOVE_BACK_MARKER)), 'move-back marker comment found on card');
 });
 
 test('partial apply: reply mentions planned-but-not-done moves', async () => {
@@ -477,7 +507,7 @@ test('partial apply: reply mentions planned-but-not-done moves', async () => {
   };
   try {
     const r = await refilterColumn({ ...s.ctx(), signal: controller.signal }, {});
-    assert.match(r.text, /planned move[s]? not done.*run.*refilter.*again/si);
+    assert.match(r.text, /2 cards not checked yet.*ask again/si);
   } finally {
     (s.api as unknown as Record<string, unknown>).moveCard = realMoveCard;
   }
@@ -534,6 +564,7 @@ test('score boundary: exactly min_score stays; min_score-1 moves to Irrelevant',
     score: (key) => key.includes('munich') ? 3 : key.includes('berlin') ? 4 : 7,
   });
   s.loosen(); // No filter rejects; only score decides.
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE); // triggers scoring for pass items
   await s.run();
   assert.equal(await s.inList(s.berlin), s.column.id, 'berlin (score 4 = min_score) stays');
   assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich (score 3 < min_score) moves out');
@@ -554,7 +585,7 @@ test('re-read race on move-back: card moved out of Irrelevant between plan and a
     await s.run();
     assert.equal(await s.inList(s.munich), s.irrelevant.id, 'not moved: idList mismatch on re-read');
     assert.deepEqual(
-      s.fake.commentsOn(s.munich.id).filter((t) => t === MOVE_BACK_MARKER), [],
+      s.fake.commentsOn(s.munich.id).filter((t) => t.startsWith(MOVE_BACK_MARKER)), [],
       'no move-back comment posted',
     );
   } finally {
@@ -569,13 +600,15 @@ test('card created directly in Irrelevant by bot (below-min) moves back when min
   // then add the refilter marker comment.
   const belowMinCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '2 · Acme — Editor', desc: desc('k:below', 'Berlin'), pos: 'bottom' });
   await s.raw.comment(belowMinCard.id, moveMarker(`SCORE_BELOW_MIN: "2/10"`, s.column.id));
+  // Config change triggers rescoring of restore candidates (marker date is 2026, FAR_FUTURE is 2200).
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
   // Run refilter with score 7 (above min_score 4): below-min card now qualifies.
   const r = await s.run();
   assert.equal(await s.inList(belowMinCard), s.column.id, 'below-min card restored to origin list');
   assert.match(r.text, new RegExp(`${COLUMN}: back 1`), 'reply shows one card moved back');
   // The card now carries the move-back marker comment.
   const comments = s.fake.commentsOn(belowMinCard.id);
-  assert.ok(comments.some((t) => t === MOVE_BACK_MARKER), 'move-back marker posted');
+  assert.ok(comments.some((t) => t.startsWith(MOVE_BACK_MARKER)), 'move-back marker posted');
 });
 
 test('card created in Irrelevant by bot: user move after creation prevents restore', async () => {
@@ -589,4 +622,454 @@ test('card created in Irrelevant by bot: user move after creation prevents resto
   const r = await s.run();
   // createdInIrrelevantByBot returns false (user moved after creation), no restore.
   assert.equal(await s.inList(belowMinCard), s.irrelevant.id, 'stays in Irrelevant: user moved it after bot created');
+});
+
+// --- C1: config-change skip ---
+
+test('no config change since card creation: stored score used directly, model not called for scored card', async () => {
+  // Card with a stored score of 5/10 (above min 4) and no config change → no model call.
+  const s = await setup({ score: () => 1 }); // LLM would return 1 (below min), but must NOT be called
+  s.loosen();
+  const scoredCard = await s.card('5 · Acme — Writer', descWithScore('k:scored-pass', 'Berlin', 5, 4), s.column.id);
+  const beforeRequests = s.llm.requests.length;
+  const r = await s.run();
+  // scoredCard stays: stored score 5 >= min 4, no config change.
+  assert.equal(await s.inList(scoredCard), s.column.id, 'stays (stored score 5 >= 4)');
+  const afterRequests = s.llm.requests.length;
+  // Any LLM calls after beforeRequests should NOT score 'k:scored-pass'.
+  const scoring = s.llm.requests.slice(beforeRequests).filter((r) => r.system.startsWith('You score'));
+  assert.ok(scoring.every((r) => !r.user.includes('k:scored-pass')), 'k:scored-pass not scored by model');
+});
+
+test('config change after card creation: scoring fires and low-score card moves', async () => {
+  const s = await setup({ score: (key) => key.includes('berlin') ? 7 : 1 });
+  s.loosen();
+  // FAR_FUTURE is after the fake card IDs (2103), so configChangedSince(cardCreatedAt(id)) = true.
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  const r = await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich moved (score 1 < 4)');
+  assert.equal(await s.inList(s.berlin), s.column.id, 'berlin stays (score 7 >= 4)');
+});
+
+test('restore candidate with stored score below min: no config change → stays in Irrelevant using stored score', async () => {
+  // Card has stored score 2 (below min 4). No Profiles edit → stored score used directly.
+  // Even though filter passes (loosen), stored score 2 < 4 → stays in Irrelevant.
+  const s = await setup();
+  s.loosen();
+  const lowScoreCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '2 · Acme — Editor', desc: descWithScore('k:low-restore', 'Berlin', 2, 4), pos: 'bottom' });
+  await s.raw.comment(lowScoreCard.id, moveMarker('SCORE_BELOW_MIN: "2/10"', s.column.id));
+  s.fake.setCardMovedBy(lowScoreCard.id, s.irrelevant.id, await s.raw.me());
+  // No config change → stored score 2 < min 4 → stays in Irrelevant.
+  const r = await s.run();
+  assert.equal(await s.inList(lowScoreCard), s.irrelevant.id, 'stays: stored score 2 < min 4, no rescore');
+  assert.ok(!r.text.includes('back'), 'not restored');
+});
+
+test('restore candidate: config change after marker → rescored and restored', async () => {
+  const s = await setup();
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+  s.loosen();
+  // FAR_FUTURE is after the marker date (2026) → rescoring fires.
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  const r = await s.run();
+  assert.equal(await s.inList(s.munich), s.column.id, 'restored after config change');
+  assert.match(r.text, new RegExp(`${COLUMN}: back 1`));
+});
+
+// --- I2: To apply cards not moved out for score ---
+
+test('I2: To apply card below min_score stays (score alone does not trigger move-out)', async () => {
+  const s = await setup({ score: () => 1 }); // All cards score 1 (below min 4)
+  s.loosen();
+  const toApplyCard = await s.card('5 · Acme — Editor', desc('k:ta-low', 'Berlin'), s.toApply.id);
+  // Config change so scoring fires for all pass items.
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  const r = await s.run();
+  assert.equal(await s.inList(toApplyCard), s.toApply.id, 'To apply card stays despite low score');
+  // Run column berlin also scores 1 → moved to Irrelevant (not in To apply).
+  assert.equal(await s.inList(s.berlin), s.irrelevant.id, 'run column card moved for score');
+});
+
+test('I2: To apply card failing a filter rule stays — To apply is never in scope', async () => {
+  const s = await setup();
+  const toApplyCard = await s.card('5 · Acme — Editor', desc('k:ta-munich', 'Munich'), s.toApply.id);
+  const r = await s.run();
+  assert.equal(await s.inList(toApplyCard), s.toApply.id, 'To apply card stays (not in scope)');
+  assert.deepEqual(s.fake.commentsOn(toApplyCard.id), [], 'no comment on To apply card');
+});
+
+// --- createCard fail-loud ---
+
+test('bot-placed Irrelevant card with unreadable marker: reply mentions it', async () => {
+  const s = await setup();
+  s.loosen();
+  const badCard = await s.raw.createCard({ idList: s.irrelevant.id, name: '1 · Acme — Editor', desc: desc('k:bad', 'Berlin'), pos: 'bottom' });
+  // Comment starts with MOVE_TO_IRRELEVANT_MARKER but has no parseable machine line.
+  await s.raw.comment(badCard.id, `${MOVE_TO_IRRELEVANT_MARKER} · LOC: "Bad"\n(no machine line)`);
+  s.fake.setCardMovedBy(badCard.id, s.irrelevant.id, await s.raw.me());
+  const r = await s.run();
+  assert.match(r.text, /marker unreadable/, 'reply mentions unreadable marker');
+  assert.equal(await s.inList(badCard), s.irrelevant.id, 'card stays in Irrelevant');
+});
+
+// --- effective score: newest of the refilter marker's score and the trace score ---
+
+const traced = (s: Awaited<ReturnType<typeof setup>>, key: string, score: number, idList: string) =>
+  s.card(`${score} · Acme — Editor`, descWithScore(key, 'Berlin', score), idList);
+
+/** A card the run created straight in Irrelevant for its score, as run-once does it. */
+async function belowMin(s: Awaited<ReturnType<typeof setup>>, key: string, score: number, marker = `SCORE_BELOW_MIN: "${score}/10"`) {
+  const c = await traced(s, key, score, s.irrelevant.id);
+  await s.raw.comment(c.id, moveMarker(marker, s.column.id));
+  return c;
+}
+
+test('min_score raise: traced card moves out with no model call', async () => {
+  const s = await setup({ score: () => 9 });
+  s.loosen();
+  await s.clearDefaults();
+  const c = await traced(s, 'k:raise', 5, s.column.id);
+  assert.equal((await s.run()).text, 'Nothing to change.');
+  assert.equal(await s.inList(c), s.column.id, 'score 5 stays at min 4');
+  s.setMin(6);
+  const r = await s.run();
+  assert.equal(await s.inList(c), s.irrelevant.id, 'score 5 moves out at min 6');
+  assert.match(r.text, /score below your minimum/);
+  assert.ok(s.fake.commentsOn(c.id)[0]!.includes('SCORE_BELOW_MIN: "5/10"'));
+  assert.equal(s.scoring(), 0, 'no scoring call');
+});
+
+test('min_score lower: bot-placed Irrelevant card comes back with no model call', async () => {
+  const s = await setup({ score: () => 9 });
+  s.loosen();
+  await s.clearDefaults();
+  const c = await belowMin(s, 'k:lower', 3);
+  await s.run();
+  assert.equal(await s.inList(c), s.irrelevant.id, 'score 3 stays below min 4');
+  s.setMin(3);
+  const r = await s.run();
+  assert.equal(await s.inList(c), s.column.id, 'score 3 comes back at min 3');
+  assert.match(r.text, new RegExp(`${COLUMN}: back 1`));
+  assert.ok(s.fake.commentsOn(c.id).some((t) => t === `${MOVE_BACK_MARKER} · score 3/10`), 'move-back keeps the score');
+  assert.equal(s.scoring(), 0, 'no scoring call');
+});
+
+test('no flip-flop: a card rescored after a Profiles edit keeps its new score on later refilters', async () => {
+  let score = 2;
+  const s = await setup({ score: () => score });
+  s.loosen();
+  await s.clearDefaults();
+  const c = await traced(s, 'k:flip', 6, s.column.id); // created ~2103 (fake ids), trace 6
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', '2140-01-01T00:00:00.000Z');
+  s.fake.setNow(new Date('2150-01-01T00:00:00.000Z'));
+  await s.run();
+  assert.equal(await s.inList(c), s.irrelevant.id, 'rescored 2: out');
+  assert.equal(s.scoring(), 1);
+  for (let i = 0; i < 2; i++) {
+    const r = await s.run();
+    assert.equal(await s.inList(c), s.irrelevant.id, `refilter ${i + 2}: not restored by the old trace score 6`);
+    assert.ok(!/back/.test(r.text));
+  }
+  assert.equal(s.scoring(), 1, 'no rescoring without a new edit');
+
+  // The other direction: a newer edit rescored it high, it comes back and stays.
+  score = 8;
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', '2160-01-01T00:00:00.000Z');
+  s.fake.setNow(new Date('2170-01-01T00:00:00.000Z'));
+  await s.run();
+  assert.equal(await s.inList(c), s.column.id, 'rescored 8: back');
+  score = 1;
+  await s.run();
+  assert.equal(await s.inList(c), s.column.id, 'stays: the move-back score 8 stands');
+  assert.equal(s.scoring(), 2);
+});
+
+test('Profiles history unreadable: every card is rescored and the error is logged', async () => {
+  const s = await setup({ score: () => 1 });
+  s.loosen();
+  await s.clearDefaults();
+  const c = await traced(s, 'k:nohist', 7, s.column.id);
+  const logs: string[] = [];
+  s.fake.failNext('GET', new RegExp(`/boards/${BOARDS.profiles}/actions`), 500, 20);
+  await refilterColumn({ ...s.ctx(), log: (l) => logs.push(l) }, {});
+  assert.equal(await s.inList(c), s.irrelevant.id, 'rescored 1: out');
+  assert.ok(logs.some((l) => /Profiles history unreadable/.test(l)));
+});
+
+// --- one resume cursor over run columns, then Irrelevant ---
+
+/** Freeze the clock, and push it past the plan budget after `n` cards' comments have been read. */
+function stopPlanAfter(s: Awaited<ReturnType<typeof setup>>, n: number) {
+  const realNow = Date.now;
+  const base = realNow();
+  Date.now = () => base;
+  const realComments = s.api.cardComments;
+  const read: string[] = [];
+  (s.api as unknown as Record<string, unknown>).cardComments = async (id: string, o: unknown) => {
+    read.push(id);
+    if (read.length === n) Date.now = () => base + WORK_MS + 1;
+    return (realComments as (id: string, o: unknown) => Promise<unknown>)(id, o);
+  };
+  return { read, restore: () => { Date.now = realNow; (s.api as unknown as Record<string, unknown>).cardComments = realComments; } };
+}
+
+/** Three traced cards in the run column and two bot-moved cards in Irrelevant that pass again. */
+async function cursorBoard(s: Awaited<ReturnType<typeof setup>>) {
+  s.loosen();
+  await s.clearDefaults();
+  const cols = [];
+  for (const k of ['k:c1', 'k:c2', 'k:c3']) cols.push(await traced(s, k, 7, s.column.id));
+  const irr = [];
+  for (const k of ['k:i1', 'k:i2']) irr.push(await belowMin(s, k, 7, 'PLACE_NOT_KEPT: "Munich"'));
+  return { cols, irr };
+}
+
+test('cursor: second refilter continues exactly after the first one, across the column → Irrelevant boundary', async () => {
+  const s = await setup({ score: () => 1 });
+  const { cols, irr } = await cursorBoard(s);
+  const stop = stopPlanAfter(s, 3); // c3, c2, c1 planned; Irrelevant not reached
+  let r1;
+  try { r1 = await s.run(); } finally { stop.restore(); }
+  assert.equal(r1.refilter, `${s.column.id}.${cols[0]!.id}`, 'cursor = the last column card');
+  assert.match(r1.text, /2 cards not checked yet; ask again to continue/);
+  assert.equal(await s.inList(irr[0]!), s.irrelevant.id);
+  await s.reply(r1);
+
+  const watch = stopPlanAfter(s, Infinity);
+  let r2;
+  try { r2 = await s.run(); } finally { watch.restore(); }
+  assert.ok(cols.every((c) => !watch.read.includes(c.id)), 'run-column cards are not read again');
+  assert.equal(await s.inList(irr[0]!), s.column.id, 'i1 restored');
+  assert.equal(await s.inList(irr[1]!), s.column.id, 'i2 restored');
+  assert.equal(r2.refilter, 'done');
+  assert.ok(!/not checked yet/.test(r2.text));
+  assert.equal(s.scoring(), 0);
+});
+
+test('cursor: after a full pass the next refilter starts fresh and checks new Irrelevant cards', async () => {
+  const s = await setup({ score: () => 1 });
+  const { irr } = await cursorBoard(s);
+  const stop = stopPlanAfter(s, 4); // c3, c2, c1, i2
+  let r1;
+  try { r1 = await s.run(); } finally { stop.restore(); }
+  assert.equal(r1.refilter, `${s.irrelevant.id}.${irr[1]!.id}`);
+  assert.equal(await s.inList(irr[1]!), s.column.id, 'i2 restored');
+  assert.equal(await s.inList(irr[0]!), s.irrelevant.id, 'i1 not reached');
+  await s.reply(r1);
+
+  const r2 = await s.run();
+  assert.equal(await s.inList(irr[0]!), s.column.id, 'i1 restored by the continuation');
+  assert.equal(r2.refilter, 'done');
+  await s.reply(r2);
+
+  // A newer card than the old cursor: skipped forever if that cursor were still read.
+  const i3 = await belowMin(s, 'k:i3', 7, 'PLACE_NOT_KEPT: "Munich"');
+  const r3 = await s.run();
+  assert.equal(await s.inList(i3), s.column.id, 'fresh pass reaches the new Irrelevant card');
+  assert.equal(r3.refilter, 'done');
+});
+
+test('cursor: a marker planted by another member is ignored', async () => {
+  const s = await setup();
+  const planted = formatMarker({ actionId: 'fa4e00000000000000000a11', cls: 'model', refilter: `${s.irrelevant.id}.${'0'.repeat(24)}` });
+  s.fake.setNow(new Date(Date.parse(REPLY_CLOCK) + 3_600_000));
+  s.fake.addComment(s.status.id, USER, `continue please\n${planted}`);
+  s.fake.addComment(s.berlin.id, USER, planted);
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id, 'munich was checked: the planted cursor did not skip it');
+});
+
+test('cursor: a bot reply without a refilter marker does not reset or set it', async () => {
+  const s = await setup({ score: () => 1 });
+  const { cols, irr } = await cursorBoard(s);
+  const stop = stopPlanAfter(s, 3);
+  let r1;
+  try { r1 = await s.run(); } finally { stop.restore(); }
+  await s.reply(r1);
+  await s.reply({ text: 'Some other answer.' }); // e.g. a `why` reply, newer
+  const watch = stopPlanAfter(s, Infinity);
+  try { await s.run(); } finally { watch.restore(); }
+  assert.ok(cols.every((c) => !watch.read.includes(c.id)), 'still resumed after the column');
+  assert.equal(await s.inList(irr[1]!), s.column.id);
+});
+
+// --- rescued cards ---
+
+test('rescued card in a run column is never moved again, for filter or score', async () => {
+  const s = await setup({ score: () => 1 });
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.irrelevant.id);
+  const later = new Date('2027-01-01T00:00:00.000Z');
+  s.fake.setCardMovedBy(s.munich.id, s.column.id, USER, later); // user drags it back
+  const low = await belowMin(s, 'k:rescued-low', 2);
+  s.fake.setCardMovedBy(low.id, s.column.id, USER, later);
+  const before = { munich: s.fake.commentsOn(s.munich.id).length, low: s.fake.commentsOn(low.id).length };
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.column.id, 'filter-failing rescued card stays');
+  assert.equal(await s.inList(low), s.column.id, 'below-min rescued card stays');
+  assert.equal(s.fake.commentsOn(s.munich.id).length, before.munich);
+  assert.equal(s.fake.commentsOn(low.id).length, before.low);
+  assert.equal(await s.inList(s.berlin), s.irrelevant.id, 'an unrescued card still moves for score');
+});
+
+test('rescued card in To apply is untouched', async () => {
+  const s = await setup({ score: () => 1 });
+  await s.run();
+  s.fake.setCardMovedBy(s.munich.id, s.toApply.id, USER, new Date('2027-01-01T00:00:00.000Z'));
+  const n = s.fake.commentsOn(s.munich.id).length;
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  await s.run();
+  assert.equal(await s.inList(s.munich), s.toApply.id);
+  assert.equal(s.fake.commentsOn(s.munich.id).length, n);
+});
+
+// --- N2: every unchecked card reported ---
+
+test('scoring window cut: unscored cards are reported, never "Nothing to change."', async () => {
+  const realNow = Date.now;
+  const base = realNow();
+  const s = await setup({ score: () => { Date.now = () => base + WORK_MS + 1; return 7; } });
+  s.loosen();
+  await s.clearDefaults();
+  const cards = [];
+  for (let i = 0; i < 5; i++) cards.push(await s.card('Acme — Editor', desc(`k:untraced${i}`, 'Berlin')));
+  Date.now = () => base;
+  let r;
+  try { r = await s.run(); } finally { Date.now = realNow; }
+  assert.equal(s.scoring(), 3, 'three workers started before the window closed');
+  assert.match(r.text, /2 cards not checked yet; ask again to continue/);
+  assert.notEqual(r.text, 'Nothing to change.');
+  assert.equal(r.refilter, `${s.column.id}.${cards[2]!.id}`, 'resumes after the last scored card');
+});
+
+test('scoring quota cut: the rest is reported and resumed', async () => {
+  const s = await setup({ score: () => 'quota' });
+  s.loosen();
+  await s.clearDefaults();
+  for (let i = 0; i < 2; i++) await s.card('Acme — Editor', desc(`k:q${i}`, 'Berlin'));
+  const r = await s.run();
+  assert.match(r.text, /2 cards not checked yet/);
+  assert.equal(r.refilter, 'done', 'nothing finished: the next refilter starts from the beginning');
+});
+
+test('markerScore reads only code-written scores, never evidence quoted from a job', () => {
+  assert.equal(markerScore(moveMarker('SCORE_BELOW_MIN: "3/10"', LIST_ID)), 3);
+  assert.equal(markerScore(`${MOVE_BACK_MARKER} · score 8/10`), 8);
+  assert.equal(markerScore(MOVE_BACK_MARKER), null, 'old move-back carries no score');
+  assert.equal(markerScore(moveMarker('TITLE_EXCLUDE: "SCORE_BELOW_MIN: "9/10""', LIST_ID)), null);
+  assert.equal(markerScore(`user text\n${MOVE_BACK_MARKER} · score 8/10`), null);
+});
+
+// --- NI3: one overall deadline; every refilter finishes at least one card ---
+
+/** Consecutive refilters on a virtual clock until one says `done`; returns each run's cursor and moves. */
+async function untilDone(s: Awaited<ReturnType<typeof setup>>, clock: { t: number }, maxRuns: number) {
+  const realNow = Date.now;
+  Date.now = () => clock.t;
+  const runs: { refilter: string; out: number }[] = [];
+  try {
+    for (let i = 0; i < maxRuns; i++) {
+      const r = await s.run();
+      runs.push({ refilter: r.refilter!, out: Number(/out (\d+)/.exec(r.text)?.[1] ?? 0) });
+      await s.reply(r);
+      clock.t += 60_000;
+      if (r.refilter === 'done') break;
+    }
+  } finally { Date.now = realNow; }
+  return runs;
+}
+
+/** Cursors strictly advance in refilter's order: run column first, then Irrelevant; newest card first. */
+function assertForward(runs: { refilter: string }[], order: string[]) {
+  assert.equal(runs.at(-1)!.refilter, 'done', `finished: ${JSON.stringify(runs)}`);
+  let last: [number, string] = [-1, ''];
+  for (const r of runs.slice(0, -1)) {
+    const [list, card] = r.refilter.split('.') as [string, string];
+    const at = order.indexOf(list);
+    assert.ok(at >= 0, r.refilter);
+    assert.ok(at > last[0] || (at === last[0] && card < last[1]), `cursor moves strictly forward: ${JSON.stringify(runs)}`);
+    last = [at, card];
+  }
+}
+
+test('large board after a Profiles edit, slow model: each refilter moves the cursor forward until done', async () => {
+  const clock = { t: Date.now() };
+  const s = await setup({
+    compile: () => { clock.t += 30_000; return ANYWHERE; },
+    score: () => { clock.t += 20_000; return 1; },
+  });
+  await s.clearDefaults();
+  for (let i = 0; i < 2 * CHUNK + 5; i++) await s.card('Acme — Editor', desc(`k:big${i}`, 'Berlin'));
+  s.fake.addDescChange(BOARDS.profiles, 'My dream job', FAR_FUTURE);
+  const runs = await untilDone(s, clock, 30);
+  assert.ok(runs.length > 2, 'the board takes several refilters');
+  assertForward(runs, [s.column.id, s.irrelevant.id]);
+  assert.equal(runs.reduce((n, r) => n + r.out, 0), 2 * CHUNK + 5, 'every card moved once');
+});
+
+/** Date.now runs in real time, shifted by `offset` (a slow step adds to it). */
+function shiftedClock() {
+  const realNow = Date.now;
+  const c = { offset: 0, restore: () => { Date.now = realNow; } };
+  Date.now = () => realNow() + c.offset;
+  return c;
+}
+
+test('compile overruns the work window a little: the first card is still scored and the cursor advances', async () => {
+  const clock = shiftedClock();
+  try {
+    const s = await setup({
+      compile: () => { clock.offset += HANDLER_BUDGET_MS - FIRST_CARD_MIN_MS - 15_000; return ANYWHERE; },
+      score: () => 1,
+    });
+    await s.clearDefaults();
+    const old = await s.card('Acme — Editor', desc('k:late-old', 'Berlin'));
+    const newer = await s.card('Acme — Editor', desc('k:late-new', 'Berlin'));
+    const r = await s.run();
+    assert.equal(s.scoring(), 1, 'only the first card is scored');
+    assert.equal(await s.inList(newer), s.irrelevant.id, 'first card finished');
+    assert.equal(await s.inList(old), s.column.id);
+    assert.equal(r.refilter, `${s.column.id}.${newer.id}`);
+    assert.match(r.text, /1 card not checked yet/);
+  } finally { clock.restore(); }
+});
+
+test('compile leaves under a minute: no scoring, an honest reply, the cursor unchanged', async () => {
+  const clock = shiftedClock();
+  try {
+    const s = await setup({
+      compile: () => { clock.offset += HANDLER_BUDGET_MS - FIRST_CARD_MIN_MS + 10_000; return ANYWHERE; },
+      score: () => 1,
+    });
+    await s.clearDefaults();
+    const c = await s.card('Acme — Editor', desc('k:toolate', 'Berlin'));
+    const r = await s.run();
+    assert.equal(r.text, 'Ran out of time before checking any card; ask again.');
+    assert.equal(r.refilter, undefined, 'no refilter param: the previous cursor stands');
+    assert.equal(s.scoring(), 0);
+    assert.equal(await s.inList(c), s.column.id);
+  } finally { clock.restore(); }
+});
+
+test('an aborted request stops a hanging score call', { timeout: 10_000 }, async () => {
+  const s = await setup();
+  s.loosen();
+  await s.clearDefaults();
+  const c = await s.card('Acme — Editor', desc('k:hang', 'Berlin'));
+  const controller = new AbortController();
+  const base = s.ctx();
+  const fetchImpl: typeof s.llm.fetchImpl = async (url, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+    if (!messages.some((m) => m.content.includes('You score job postings'))) return s.llm.fetchImpl(url, init);
+    setTimeout(() => controller.abort(new Error('comment timeout')), 20);
+    // The provider never answers; like fetch, only the request's signal ends the wait.
+    return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
+  };
+  const started = Date.now();
+  const r = await refilterColumn({ ...base, signal: controller.signal, call: { fetchImpl, retries: 0 } }, {});
+  assert.ok(Date.now() - started < 5_000, 'returned promptly');
+  assert.equal(await s.inList(c), s.column.id);
+  assert.notEqual(r.refilter, `${s.column.id}.${c.id}`, 'the unscored card is not counted as finished');
 });

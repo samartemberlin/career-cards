@@ -52,12 +52,10 @@ Comment `/bot help` on any card on your boards.
 The reusable workflows inject all env from repo secrets and variables; there is nothing else to
 configure. The full list is in [template/README.md](template/README.md).
 
-## Web research (`company`, `deep`)
+## Web research
 
-Runs only when `CLAUDE_CODE_OAUTH_TOKEN` is set and the user's providers include `claude`; otherwise
-replies "unavailable" ([`researcherFor`](src/bot/stages/researcher.ts#L81)). The researcher fetches
-pages only through [`fetch_page`](src/net/fetch-tool.ts), which refuses private addresses on every
-request and redirect.
+The `check` action fetches the posting URL to report whether a job is still live. All fetches go through
+[safe-fetch.ts](src/net/safe-fetch.ts), which refuses private addresses on every request and redirect.
 
 ## Hosting history
 

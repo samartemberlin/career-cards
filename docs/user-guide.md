@@ -1,7 +1,5 @@
 # User guide
 
-> Describes the bot after [bot-actions](roadmap/pending/bot-actions.md) is built. Not all of it works yet.
-
 Every night the bot searches for jobs that fit what you wrote on your **Config** board and adds them to your **Jobs**
 board as cards, best first, each with a short summary. You sort them. When the results look wrong, you ask the bot why,
 fix your Config, and re-apply it.
@@ -23,7 +21,7 @@ the minimum score; its **Runs** list shows whether each run worked.
 | Interview | you were invited to any next stage | you |
 | Rejected | they said no after you applied | you |
 | Closed | the posting stopped taking applications before you applied | the bot, when it checks |
-| Irrelevant | no longer fits your Config | the bot, when you refilter |
+| Irrelevant | no longer fits your Config, or scored below your minimum | the bot — below-min jobs on each run; other jobs when you refilter |
 
 Every card that ever enters **To apply** gets the **Interesting** label, and keeps it wherever it goes next, so later
 you can still see which jobs you wanted, even ones you were too late for.
@@ -37,8 +35,7 @@ This is a Trello automation rule you set up once (the bot can't create it):
 Cards already past To apply don't get it retroactively; add it by hand once. The rule runs only when a card enters To
 apply, well within the free plan's 250 automation runs a month.
 
-The `ℹ️ Run · 252 new · 1907 filtered · 120 deferred` card says: 252 cards written, 1907 jobs filtered out, 120 good
-candidates not reached this time (the card says why).
+The `ℹ️ Run · 252 new · 3 below min · 1907 filtered · 120 deferred` card says: 252 cards written, 3 jobs scored below minimum and placed in Irrelevant, 1907 jobs filtered out before scoring, 120 good candidates not reached this time (the card says why).
 
 ## Talking to the bot
 
@@ -66,15 +63,14 @@ The nightly run also refreshes the board, so closed postings leave your run colu
 | `/bot would this card stay if I refilter?` | a job card | checks it against your Config as it is now; changes nothing |
 | `/bot why didn't I get https://…?` | anywhere | whether we search that site, which filter dropped the job, and what to change |
 | `/bot what other titles should I search?` | anywhere | job titles close to yours, to add to *Role names I'd take* |
-| `/bot refilter` | any Jobs card | applies your current Config to all run columns and To apply: cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. The reply sums up what moved and why |
+| `/bot refilter` | any Jobs card | applies your current Config and minimum score to all run columns (never To apply): cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. A card you dragged out of Irrelevant stays where you put it. The reply sums up what moved and why; if time ran out it says how many cards are left, and asking again continues from there |
 
 A typical loop: ask *why do I see this card?* or say *not for me, …* → edit the Config card the bot names →
 `/bot refilter` → read the summary.
 
 ### Anything else
 
-Ask anything about a card, your Config, your filters or a run: `/bot what does deferred mean?`. The bot answers but
-never changes anything for a question. `/bot help` shows example sentences.
+Ask anything about a card, your Config, your filters or a run: `/bot what does deferred mean?`. The bot answers without changing anything, with one exception: `/bot is this still open?` moves a card to Closed if the posting has closed. `/bot help` shows example sentences.
 
 ## What the bot won't do
 

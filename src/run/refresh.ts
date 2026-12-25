@@ -43,7 +43,12 @@ export async function refreshBoard(
 ): Promise<{ moved: TCard[]; unknown: number; checked: number; left: number }> {
   const lists = await api.lists(jobsBoardId, 'open');
 
-  const checkLists = lists.filter((l) => isRunColumnName(l.name) || normalizeListName(l.name) === 'to apply');
+  // To apply first (the user's own list, most urgently needed), then run columns oldest first so stale
+  // columns are checked before tonight's fresh ones. Order by list id: older Trello ids sort smaller.
+  const toApplyLists = lists.filter((l) => normalizeListName(l.name) === 'to apply');
+  const runCols = lists.filter((l) => isRunColumnName(l.name))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const checkLists = [...toApplyLists, ...runCols];
 
   if (checkLists.length === 0) return { moved: [], unknown: 0, checked: 0, left: 0 };
 

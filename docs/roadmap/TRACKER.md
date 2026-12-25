@@ -2,9 +2,9 @@
 
 | Task | Status | Branch | PR |
 |------|--------|--------|----|
-| [Bot actions: tune the search from Trello](pending/bot-actions.md) | pending | | |
+| [Bot actions: tune the search from Trello](completed/bot-actions.md) | completed | bot-actions | #108–#115 |
 | [Interesting label on cards that entered To apply](pending/interesting-label.md) | pending | | |
-| [Hide the reply marker line](pending/hide-reply-marker.md) | pending | | |
+| [Hide the reply marker line](completed/hide-reply-marker.md) | completed | bot-actions | #112 |
 | [One Config board instead of Profiles and System](pending/config-board.md) | pending | | |
 | [Keep deferred jobs for the next run](pending/deferred-first.md) | pending | | |
 | [Profiles cards cleanup](pending/profiles-cleanup.md) | pending | | |

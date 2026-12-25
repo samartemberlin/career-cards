@@ -284,3 +284,61 @@ test('why: role-name match on fetch-all source (arbeitnow) → "No filter reject
   const result = await explainFilter(ctx, { link: 'https://www.arbeitnow.com/jobs/software-engineer-456' });
   assert.ok(result.text.startsWith('No filter rejects it'), `fetch-all source: title_include match = passing: ${result.text}`);
 });
+
+// --- siteInSources: disabled boards, shared ATS hosts ---
+
+test('siteInSources: board dropped via sources.drop is no longer in Sources', async () => {
+  // arbeitnow is a default job_board; dropping it by name removes it from the plan.
+  // A URL from arbeitnow.com should then not be found in Sources.
+  const cfgDropped: UserConfig = { ...cfg, sources: { add: [], drop: ['arbeitnow'] } };
+  const jd: FetchJdResult = { jd: 'Build things.', meta: { title: 'Engineer', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgDropped };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: 'https://www.arbeitnow.com/jobs/engineer-123' });
+  assert.ok(result.text.includes('not in your Sources'),
+    `expected not-in-sources for dropped board: ${result.text}`);
+});
+
+test('siteInSources: greenhouse URL matching tracked company slug is in Sources', async () => {
+  // Acme's careers_url is boards.greenhouse.io/acme; a posting at /acme/jobs/123 matches.
+  const cfgWithGh = { ...cfg, sources: { add: [{ name: 'Acme', careers_url: 'https://boards.greenhouse.io/acme' }], drop: [] } };
+  const jd: FetchJdResult = { jd: 'Build things.', meta: { title: 'Engineer', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgWithGh };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: 'https://boards.greenhouse.io/acme/jobs/9001' });
+  assert.ok(result.text.startsWith('No filter rejects it') || result.text.includes('Acme'),
+    `expected in-sources for matching greenhouse slug: ${result.text}`);
+});
+
+test('siteInSources: greenhouse URL with DIFFERENT company slug is NOT in Sources', async () => {
+  // Only Acme is tracked; a posting under /other-company should not match.
+  const cfgWithGh = { ...cfg, sources: { add: [{ name: 'Acme', careers_url: 'https://boards.greenhouse.io/acme' }], drop: [] } };
+  const jd: FetchJdResult = { jd: 'Build things.', meta: { title: 'Engineer', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  const ctx = { ...baseCtx, config: async () => cfgWithGh };
+  const result = await explainFilter(ctx as typeof baseCtx, { link: 'https://boards.greenhouse.io/other-company/jobs/9001' });
+  assert.ok(result.text.includes('not in your Sources'),
+    `expected not-in-sources for non-matching greenhouse slug: ${result.text}`);
+});
+
+async function sourcesVerdict(careersUrl: string, link: string) {
+  const cfgTracked = { ...cfg, sources: { add: [{ name: 'Acme', careers_url: careersUrl }], drop: [] } };
+  const jd: FetchJdResult = { jd: 'Build things.', meta: { title: 'Engineer', location: 'Berlin, Germany' } };
+  const { ctx: baseCtx } = setup(async () => jd);
+  // A fixed public address, so the test needs no DNS.
+  const net = { ...baseCtx.net, urlGuard: { lookup: async () => [{ address: '8.8.8.8', family: 4 as const }] } };
+  const ctx = { ...baseCtx, net, config: async () => cfgTracked };
+  return (await explainFilter(ctx as typeof baseCtx, { link })).text;
+}
+
+test('siteInSources: Personio is a shared host, so only the tracked company slug matches', async () => {
+  const other = await sourcesVerdict('https://jobs.personio.de/acme', 'https://jobs.personio.de/other-company/job/1');
+  assert.ok(other.includes('not in your Sources'), other);
+  const own = await sourcesVerdict('https://jobs.personio.de/acme', 'https://jobs.personio.de/acme/job/1');
+  assert.ok(!own.includes('not in your Sources'), own);
+});
+
+test('siteInSources: a shared-host careers URL with an empty path matches no posting', async () => {
+  const text = await sourcesVerdict('https://boards.greenhouse.io/', 'https://boards.greenhouse.io/other-company/jobs/9001');
+  assert.ok(text.includes('not in your Sources'), text);
+});

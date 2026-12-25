@@ -126,3 +126,14 @@ test('new-form marker is not recognised when it appears mid-text (not last line)
   const marker = formatMarker({ actionId: ID, cls: 'static' });
   assert.equal(parseMarker(`${marker}\nmore text after`), null, 'marker is not last line');
 });
+
+test('refilter cursor round-trips and only its two shapes are written or read', () => {
+  const id = 'fa4e00000000000000000a11';
+  const pos = `${'a'.repeat(24)}.${'b'.repeat(24)}`;
+  for (const refilter of [pos, 'done']) {
+    assert.deepEqual(parseMarker(formatMarker({ actionId: id, cls: 'model', refilter })), { actionId: id, cls: 'model', refilter });
+  }
+  assert.throws(() => formatMarker({ actionId: id, cls: 'model', refilter: 'a'.repeat(24) }));
+  assert.throws(() => formatMarker({ actionId: id, cls: 'model', refilter: `${pos}&x` }));
+  assert.equal(parseMarker(`[\u200c](https://career-cards.invalid/r/${id}/model?refilter=nope)`), null);
+});

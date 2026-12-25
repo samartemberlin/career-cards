@@ -7,7 +7,7 @@ import type { TComment } from '../trello/api.ts';
 export type CapClass = 'static' | 'model' | 'research';
 export type ReplyClass = CapClass | 'refusal';
 export type Proposal = { action: { id: string; args: unknown }; expires: string };
-export type ReplyMarker = { actionId: string; cls: ReplyClass; proposal?: Proposal; resolves?: string };
+export type ReplyMarker = { actionId: string; cls: ReplyClass; proposal?: Proposal; resolves?: string; refilter?: string };
 
 /** Old text prefix — kept for backward-compat parsing of existing comments only. */
 export const MARKER_PREFIX = 'career-cards-reply:';
@@ -24,9 +24,11 @@ const CLASSES: readonly ReplyClass[] = ['static', 'model', 'research', 'refusal'
 const ID = /^[0-9a-f]{24}$/;
 // Old form for backward-compat parsing.
 const OLD_LINE = /^career-cards-reply: ([0-9a-f]{24}) (static|model|research|refusal)(?: proposal=([A-Za-z0-9_-]+))?(?: resolves=([0-9a-f]{24}))?$/;
-// New form: [<ZWNJ>](https://career-cards.invalid/r/<id>/<cls>[?proposal=<b64url>][&resolves=<hex24>])
-// Proposal and resolves are captured as separate groups (like OLD_LINE); no URLSearchParams.
-const NEW_LINK = /^\[‌\]\(https:\/\/career-cards\.invalid\/r\/([0-9a-f]{24})\/(static|model|research|refusal)(?:\?proposal=([A-Za-z0-9_-]+))?(?:[?&]resolves=([0-9a-f]{24}))?\)$/;
+// New form: [<ZWNJ>](https://career-cards.invalid/r/<id>/<cls>[?proposal=<b64url>][&resolves=<hex24>][&refilter=<cursor>])
+// Proposal, resolves and refilter are captured as separate groups (like OLD_LINE); no URLSearchParams.
+// `refilter` marks a refilter reply: `<listId>.<cardId>` (where the next refilter resumes) or `done` (start fresh).
+const REFILTER = /^(?:[0-9a-f]{24}\.[0-9a-f]{24}|done)$/;
+const NEW_LINK = /^\[‌\]\(https:\/\/career-cards\.invalid\/r\/([0-9a-f]{24})\/(static|model|research|refusal)(?:\?proposal=([A-Za-z0-9_-]+))?(?:[?&]resolves=([0-9a-f]{24}))?(?:[?&]refilter=([0-9a-f]{24}\.[0-9a-f]{24}|done))?\)$/;
 
 const ProposalSchema = z.object({
   action: z.object({ id: z.string().min(1), args: z.custom<unknown>((v) => v !== undefined) }).strict(),
@@ -37,6 +39,7 @@ export function formatMarker(m: ReplyMarker): string {
   if (!ID.test(m.actionId)) throw new Error('marker: actionId is not a Trello id');
   if (!CLASSES.includes(m.cls)) throw new Error('marker: unknown class');
   if (m.resolves !== undefined && !ID.test(m.resolves)) throw new Error('marker: resolves is not a Trello id');
+  if (m.refilter !== undefined && !REFILTER.test(m.refilter)) throw new Error('marker: malformed refilter cursor');
   let url = `${MARKER_URL_BASE}/r/${m.actionId}/${m.cls}`;
   const params: string[] = [];
   if (m.proposal) {
@@ -44,6 +47,7 @@ export function formatMarker(m: ReplyMarker): string {
     params.push(`proposal=${Buffer.from(JSON.stringify(m.proposal), 'utf8').toString('base64url')}`);
   }
   if (m.resolves) params.push(`resolves=${m.resolves}`);
+  if (m.refilter) params.push(`refilter=${m.refilter}`);
   if (params.length) url += `?${params.join('&')}`;
   return `[${ZWNJ}](${url})`;
 }
@@ -76,6 +80,7 @@ export function parseMarker(text: string): ReplyMarker | null {
       marker.proposal = proposal;
     }
     if (nm[4] !== undefined) marker.resolves = nm[4];
+    if (nm[5] !== undefined) marker.refilter = nm[5];
     return marker;
   }
 

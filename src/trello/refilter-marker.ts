@@ -12,9 +12,25 @@ export function moveMarker(reason: string, originListId: string): string {
   return `${MOVE_TO_IRRELEVANT_MARKER} · ${reason}\n[${ZWNJ}](${REFILTER_URL_BASE}/${originListId})`;
 }
 
-/** Comment posted before moving a card back from Irrelevant to its origin list. */
-export function moveBackMarker(): string {
-  return MOVE_BACK_MARKER;
+/** Comment posted after moving a card back from Irrelevant; carries the score so the next refilter keeps it. */
+export function moveBackMarker(score: number): string {
+  return `${MOVE_BACK_MARKER} · score ${score}/10`;
+}
+
+/**
+ * The score a refilter or run comment recorded, or null (filter-rule marker, old move-back).
+ * Anchored to the code-written start of the comment so evidence quoted from job text can't supply one.
+ */
+export function markerScore(text: string): number | null {
+  const m = /^career-cards: moved to Irrelevant by refilter · SCORE_BELOW_MIN: "(\d{1,2})\/10"\n/.exec(text)
+    ?? /^career-cards: moved back by refilter · passes your Config again · score (\d{1,2})\/10$/.exec(text);
+  return m ? parseInt(m[1]!, 10) : null;
+}
+
+/** The bot's refilter comments on a card, newest first. */
+export function refilterComments(comments: TComment[], botId: string): TComment[] {
+  if (!botId) return [];
+  return comments.filter((c) => c.idMemberCreator === botId && c.text.startsWith('career-cards: ')).sort(newestFirst);
 }
 
 /** Extract the origin list id from the machine line of a marker comment, or null if not present. */
@@ -36,10 +52,7 @@ const newestFirst = (a: { date: string; id: string }, b: { date: string; id: str
 
 /** The newest move-to-Irrelevant comment by the bot on this card, or null if the most recent re-filter comment is not one. */
 export function newestMoveMarker(comments: TComment[], botId: string): TComment | null {
-  if (!botId) return null;
-  const own = comments
-    .filter((c) => c.idMemberCreator === botId && c.text.startsWith('career-cards: '))
-    .sort(newestFirst);
+  const own = refilterComments(comments, botId);
   return own[0] !== undefined && isMoveToIrrelevantMarker(own[0].text) ? own[0] : null;
 }
 

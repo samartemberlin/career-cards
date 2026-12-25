@@ -15,6 +15,7 @@ import { testConfig } from '../support/user-config.ts';
 import { jobCardDesc } from '../../src/trello/cards.ts';
 import type { FetchJson } from '../../src/pipeline/llm.ts';
 import { loadPrompt } from '../../src/bot/prompt.ts';
+import { moveMarker } from '../../src/trello/refilter-marker.ts';
 
 const JOBS_BOARD = 'fa4e00000000000000000005';
 const BOARDS: UserBoards = { jobs: JOBS_BOARD, profiles: 'fa4e0000000000000000000c', system: 'fa4e0000000000000000000d' };
@@ -373,6 +374,55 @@ test('wouldPass: link not fetchable → "couldn\'t read the posting" (counted: c
   const result = await wouldPass(ctx, { link: 'https://8.8.8.8/event-manager/1' });
   assert.ok(result.text.includes("couldn't read"), `unexpected: ${result.text}`);
   assert.equal(result.uncounted, undefined, 'compile ran — counts');
+});
+
+test('wouldPass parity: card in To apply → refilter never moves it, no model call for the card', async () => {
+  const { ctx, raw, requests } = setup({ compile: () => COMPILED, score: () => 1 });
+  const list = await raw.createList(JOBS_BOARD, 'To apply', 'bottom');
+  const card = await makeJobCard(raw, list.id, { title: 'Senior Event Manager' });
+  (ctx.action as { cardId: string }).cardId = card.id;
+  const result = await wouldPass(ctx, {});
+  assert.equal(result.text, 'Refilter never moves cards in To apply; this card stays where it is.');
+  assert.ok(!requests.some((r) => r.system.includes('You score job postings')));
+});
+
+const BOT = { id: 'bot1', username: 'samplebot' };
+const USER_A = { id: 'fa4e0000000000000000a001', username: 'usera' };
+
+test('wouldPass parity: card the user rescued from Irrelevant → refilter leaves it', async () => {
+  const { ctx, raw, fake } = setup({ compile: () => COMPILED, score: () => 1 });
+  const col = await raw.createList(JOBS_BOARD, 'Nov 12 · 01:00', 'bottom');
+  const irr = await raw.createList(JOBS_BOARD, 'Irrelevant', 'bottom');
+  // Fails the title filter, and refilter put it in Irrelevant once; the user dragged it back.
+  const card = await makeJobCard(raw, col.id, { title: 'Senior Event Manager' });
+  fake.addComment(card.id, BOT, moveMarker('TITLE_EXCLUDED: "senior"', col.id), new Date('2026-11-10T00:00:00Z'));
+  fake.setCardMovedBy(card.id, irr.id, BOT, new Date('2026-11-10T00:00:01Z'));
+  fake.setCardMovedBy(card.id, col.id, USER_A, new Date('2026-11-11T00:00:00Z'));
+  (ctx.action as { cardId: string }).cardId = card.id;
+  const result = await wouldPass(ctx, {});
+  assert.equal(result.text, 'You moved this card out of Irrelevant, so refilter leaves it where it is.');
+});
+
+test('wouldPass parity: stored score is used against today\'s minimum, with no model call', async () => {
+  const { ctx, raw, requests } = setup({ compile: () => COMPILED, score: () => 9 });
+  const list = await raw.createList(JOBS_BOARD, 'Nov 12 · 01:00', 'bottom');
+  const card = await makeJobCard(raw, list.id, { title: 'Event Manager', withTrace: true, score: 3 });
+  (ctx.action as { cardId: string }).cardId = card.id;
+  const result = await wouldPass(ctx, {});
+  assert.match(result.text, /^Would move to Irrelevant: score 3\/10 is below your minimum of 4/);
+  assert.ok(!requests.some((r) => r.system.includes('You score job postings')));
+});
+
+test('wouldPass parity: bot-placed Irrelevant card whose stored score passes → would move back', async () => {
+  const { ctx, raw, fake } = setup({ compile: () => COMPILED, score: () => 1 });
+  const col = await raw.createList(JOBS_BOARD, 'Nov 12 · 01:00', 'bottom');
+  const irr = await raw.createList(JOBS_BOARD, 'Irrelevant', 'bottom');
+  const card = await makeJobCard(raw, col.id, { title: 'Event Manager', withTrace: true, score: 2 });
+  fake.addComment(card.id, BOT, moveMarker('SCORE_BELOW_MIN: "5/10"', col.id), new Date('2026-11-10T00:00:00Z'));
+  fake.setCardMovedBy(card.id, irr.id, BOT, new Date('2026-11-10T00:00:01Z'));
+  (ctx.action as { cardId: string }).cardId = card.id;
+  const result = await wouldPass(ctx, {});
+  assert.match(result.text, /^Would move back to Nov 12 · 01:00: .*score 5\/10/, 'marker score 5 beats trace score 2');
 });
 
 // ── notForMe ──────────────────────────────────────────────────────────────────
