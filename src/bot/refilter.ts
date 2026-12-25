@@ -29,7 +29,14 @@ export const HANDLER_BUDGET_MS = 240_000;
  * Planning and scoring stop this long before the overall deadline, so the moves of the chunk in hand still fit.
  * Moves stop at the overall deadline.
  */
-export const MOVE_RESERVE_MS = 60_000;
+export const MOVE_RESERVE_MS = 90_000;
+/**
+ * A refilter whose compile ran past the work window still checks its first card, given this long to score it,
+ * unless less than FIRST_CARD_MIN_MS is left: then it says so and leaves the cursor as it was.
+ */
+export const FIRST_SCORE_MS = 30_000;
+export const FIRST_CARD_MIN_MS = 60_000;
+const OUT_OF_TIME = 'Ran out of time before checking any card; ask again.';
 /** Cards planned, scored and moved together; a chunk is finished before the next starts. */
 export const CHUNK = 20;
 const EXAMPLES = 3;
@@ -307,29 +314,39 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
   let scoreCtx: ReturnType<typeof buildScoreContext> | undefined;
 
   // Chunks of the fixed order, each planned, scored and moved before the next, so `cut` only moves forward.
-  // The run's first card is always finished whatever the clock says: every refilter makes progress.
+  // The run's first card gets its own allowance past the work window, so a slow compile still makes progress.
   let next = 0;
   while (next < cut) {
     const start = next;
     while (next < todo.length && next - start < CHUNK) {
-      if (ctx.signal.aborted || (next > 0 && Date.now() >= workDeadline)) break;
+      if (ctx.signal.aborted) break;
+      const late = Date.now() >= workDeadline;
+      if (late && (next > 0 || overallDeadline - Date.now() < FIRST_CARD_MIN_MS)) break;
       plans[next] = await planCard(todo[next]!);
       next++;
     }
-    if (next === start) { cut = start; break; }
+    if (next === start) {
+      if (start === 0 && todo.length > 0 && !ctx.signal.aborted) {
+        ctx.log('refilter: out of time before the first card');
+        return { text: OUT_OF_TIME };
+      }
+      cut = start;
+      break;
+    }
 
     const queued: number[] = [];
     for (let i = start; i < next; i++) if (plans[i]?.kind === 'score') queued.push(i);
     if (queued.length > 0) {
-      const { llm, log, call } = stageOpts(ctx);
+      const { llm, log, call, signal } = stageOpts(ctx);
       try {
         scoreCtx ??= buildScoreContext({ user: cfg, profile: { rubric, cv: cfg.sharedCv }, llm, translateTitle: false });
       } catch (e) {
         if (e instanceof PrivacyError) return { text: MASKING_REPLY(e.message), uncounted: true };
         throw e;
       }
-      const deadline = start === 0 ? Math.max(workDeadline, Date.now()) : workDeadline;
-      const result = await scoreAll(scoreCtx, queued.map((i) => todo[i]!.job), { call, deadline, log });
+      const deadline = start === 0 ? Math.max(workDeadline, Date.now() + FIRST_SCORE_MS) : workDeadline;
+      const result = await scoreAll(scoreCtx, queued.map((i) => todo[i]!.job), { call: { ...call, signal }, deadline, log });
+      const stopped = result.aborted !== null || signal.aborted;
       scoreErrors += result.errors.length;
       const scores = new Map(result.results.map((r) => [r.key, r.score]));
       for (const i of queued) {
@@ -337,7 +354,7 @@ export async function refilterColumn(ctx: CommandCtx, _args: unknown): Promise<H
         const score = scores.get(todo[i]!.job.key);
         if (score === undefined) {
           // Stopped early (time, quota): this card and the rest wait. A plain scoring error leaves the card.
-          if (result.aborted && i < next) next = i;
+          if (stopped && i < next) next = i;
           plans[i] = null;
         } else if (p.to) {
           plans[i] = score >= minScore ? { kind: 'back', to: p.to, score } : null;

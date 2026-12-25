@@ -6,7 +6,7 @@ import type { UserBoards } from '../../src/trello/scoped.ts';
 import type { TMember } from '../../src/trello/api.ts';
 import type { CommandCtx, HandlerResult } from '../../src/bot/handlers.ts';
 import { formatMarker } from '../../src/bot/marker.ts';
-import { CHUNK, HANDLER_BUDGET_MS, MOVE_RESERVE_MS, refilterColumn } from '../../src/bot/refilter.ts';
+import { CHUNK, FIRST_CARD_MIN_MS, HANDLER_BUDGET_MS, MOVE_RESERVE_MS, refilterColumn } from '../../src/bot/refilter.ts';
 
 /** Past this, planning and scoring stop; moves may still run. */
 const WORK_MS = HANDLER_BUDGET_MS - MOVE_RESERVE_MS;
@@ -1009,15 +1009,67 @@ test('large board after a Profiles edit, slow model: each refilter moves the cur
   assert.equal(runs.reduce((n, r) => n + r.out, 0), 2 * CHUNK + 5, 'every card moved once');
 });
 
-test('compile alone past the work window: each refilter still finishes one card', async () => {
-  const clock = { t: Date.now() };
-  const s = await setup({
-    compile: () => { clock.t += HANDLER_BUDGET_MS - 10_000; return ANYWHERE; },
-    score: () => { clock.t += 20_000; return 1; },
-  });
+/** Date.now runs in real time, shifted by `offset` (a slow step adds to it). */
+function shiftedClock() {
+  const realNow = Date.now;
+  const c = { offset: 0, restore: () => { Date.now = realNow; } };
+  Date.now = () => realNow() + c.offset;
+  return c;
+}
+
+test('compile overruns the work window a little: the first card is still scored and the cursor advances', async () => {
+  const clock = shiftedClock();
+  try {
+    const s = await setup({
+      compile: () => { clock.offset += HANDLER_BUDGET_MS - FIRST_CARD_MIN_MS - 15_000; return ANYWHERE; },
+      score: () => 1,
+    });
+    await s.clearDefaults();
+    const old = await s.card('Acme — Editor', desc('k:late-old', 'Berlin'));
+    const newer = await s.card('Acme — Editor', desc('k:late-new', 'Berlin'));
+    const r = await s.run();
+    assert.equal(s.scoring(), 1, 'only the first card is scored');
+    assert.equal(await s.inList(newer), s.irrelevant.id, 'first card finished');
+    assert.equal(await s.inList(old), s.column.id);
+    assert.equal(r.refilter, `${s.column.id}.${newer.id}`);
+    assert.match(r.text, /1 card not checked yet/);
+  } finally { clock.restore(); }
+});
+
+test('compile leaves under a minute: no scoring, an honest reply, the cursor unchanged', async () => {
+  const clock = shiftedClock();
+  try {
+    const s = await setup({
+      compile: () => { clock.offset += HANDLER_BUDGET_MS - FIRST_CARD_MIN_MS + 10_000; return ANYWHERE; },
+      score: () => 1,
+    });
+    await s.clearDefaults();
+    const c = await s.card('Acme — Editor', desc('k:toolate', 'Berlin'));
+    const r = await s.run();
+    assert.equal(r.text, 'Ran out of time before checking any card; ask again.');
+    assert.equal(r.refilter, undefined, 'no refilter param: the previous cursor stands');
+    assert.equal(s.scoring(), 0);
+    assert.equal(await s.inList(c), s.column.id);
+  } finally { clock.restore(); }
+});
+
+test('an aborted request stops a hanging score call', { timeout: 10_000 }, async () => {
+  const s = await setup();
+  s.loosen();
   await s.clearDefaults();
-  for (let i = 0; i < 4; i++) await s.card('Acme — Editor', desc(`k:slow${i}`, 'Berlin'));
-  const runs = await untilDone(s, clock, 10);
-  assertForward(runs, [s.column.id, s.irrelevant.id]);
-  assert.equal(runs.reduce((n, r) => n + r.out, 0), 4);
+  const c = await s.card('Acme — Editor', desc('k:hang', 'Berlin'));
+  const controller = new AbortController();
+  const base = s.ctx();
+  const fetchImpl: typeof s.llm.fetchImpl = async (url, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+    if (!messages.some((m) => m.content.includes('You score job postings'))) return s.llm.fetchImpl(url, init);
+    setTimeout(() => controller.abort(new Error('comment timeout')), 20);
+    // The provider never answers; like fetch, only the request's signal ends the wait.
+    return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
+  };
+  const started = Date.now();
+  const r = await refilterColumn({ ...base, signal: controller.signal, call: { fetchImpl, retries: 0 } }, {});
+  assert.ok(Date.now() - started < 5_000, 'returned promptly');
+  assert.equal(await s.inList(c), s.column.id);
+  assert.notEqual(r.refilter, `${s.column.id}.${c.id}`, 'the unscored card is not counted as finished');
 });

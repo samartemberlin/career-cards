@@ -61,13 +61,13 @@ moved into Irrelevant; cards whose origin list is archived.
 
 **Order and resume:** cards are checked in one fixed order: run columns newest first, then Irrelevant; within a list,
 newest card first. Cards go in chunks of 20, each planned, scored and moved before the next. All time limits come from
-one 240 s deadline: planning and scoring stop 60 s before it, moves at it, and the first card of every refilter is
-always finished, so each one makes progress. Everything before the first card not finished is done; the reply counts the
-rest ("N cards not checked yet; ask again to continue") and its invisible marker ends `?refilter=<listId>.<cardId>`, the
-last finished card. A full pass writes `?refilter=done`. Static and plain-words refilters write it alike. The next
-refilter reads only the newest bot reply carrying that parameter (Jobs board and System › Runs, last 7 days) and
-continues right after that card, or starts fresh on `done`, on none, or if that list is gone. Markers in other members'
-comments are ignored.
+one 240 s deadline: planning and scoring stop 90 s before it, moves at it. The first card is still checked when the
+compile ran late, with 30 s to score it, unless under 60 s are left: then the reply says it ran out of time and the
+cursor stays as it was. Everything before the first card not finished is done; the reply counts the rest ("N cards not
+checked yet; ask again to continue") and its invisible marker ends `?refilter=<listId>.<cardId>`, the last finished
+card. A full pass writes `?refilter=done`. Static and plain-words refilters write it alike. The next refilter reads only
+the newest bot reply carrying that parameter (Jobs board and System › Runs, last 7 days) and continues right after that
+card, or starts fresh on `done`, on none, or if that list is gone. Markers in other members' comments are ignored.
 
 **Cost:** one profile compile; a scoring call only for cards that need a re-score (above).
 
