@@ -259,9 +259,6 @@ export function parseStatusCard(c: { name: string; desc: string }): { state: Run
   return { state: state as RunState, start };
 }
 
-/** Returns the open Runs list on the system board, creating it when asked.
- *  Matches the legacy "Runs" name (three-board mode) and the ⚙️ Runs name (single-board mode).
- *  Creates "⚙️ Runs" in single-board mode (systemBoard === profilesBoard), "Runs" otherwise. */
 export async function findRunsList(
   api: BotApi,
   systemBoard: string,

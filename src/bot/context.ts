@@ -90,10 +90,8 @@ export function parseJobCard(name: string, desc: string): JobFields | null {
 function boardKindOf(card: TCardWithList, boards: UserBoards): BoardKind {
   if (card.idBoard === boards.jobs) return 'jobs';
   if (boards.profiles !== boards.system) {
-    // Three-board mode: classify by board id
     return card.idBoard === boards.profiles ? 'profiles' : 'system';
   }
-  // Single-board mode: classify by list name emoji prefix
   if (isSystemListName(card.list.name) || isRunsListName(card.list.name)) return 'system';
   return 'profiles';
 }

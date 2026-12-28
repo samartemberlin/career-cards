@@ -420,3 +420,43 @@ test('statusDesc keeps full reading while source errors are cut to fit DESC_LIMI
   // Source errors raw lines do not add "… and N more"; verify the last entry (Comp299) was dropped.
   assert.ok(!desc.includes('Comp299:'), 'source errors were cut (last entry absent)');
 });
+
+// ── findRunsList: single-board mode ──────────────────────────────────────────
+
+test('findRunsList single-board: finds existing ⚙️ Runs list', async () => {
+  const fake = new FakeTrello();
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const { id: bid } = await client.createBoard('Settings', 'fake-org');
+  await client.createList(bid, '⚙️ Runs', 'bottom');
+  const api = scopeBotClient(client, { boards: [bid] });
+
+  const found = await findRunsList(api, bid, { create: false, singleBoard: true });
+  assert.ok(found !== null, 'should find ⚙️ Runs');
+  assert.equal(found.name, '⚙️ Runs');
+});
+
+test('findRunsList single-board: finds backward-compat "Runs" list without creating a new one', async () => {
+  const fake = new FakeTrello();
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const { id: bid } = await client.createBoard('Settings', 'fake-org');
+  await client.createList(bid, 'Runs', 'bottom'); // legacy name
+  const api = scopeBotClient(client, { boards: [bid] });
+
+  const found = await findRunsList(api, bid, { create: false, singleBoard: true });
+  assert.ok(found !== null, 'should find legacy Runs list');
+  assert.equal(found.name, 'Runs');
+});
+
+test('findRunsList single-board: creates ⚙️ Runs when missing and create:true', async () => {
+  const fake = new FakeTrello();
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const { id: bid } = await client.createBoard('Settings', 'fake-org');
+  const api = scopeBotClient(client, { boards: [bid] });
+
+  assert.equal(await findRunsList(api, bid, { create: false, singleBoard: true }), null);
+
+  const created = await findRunsList(api, bid, { create: true, singleBoard: true });
+  assert.ok(created !== null);
+  assert.equal(created.name, '⚙️ Runs');
+});
+

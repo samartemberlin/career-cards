@@ -40,9 +40,12 @@ export const SettingsSchema = z.object({
 }).strict();
 export type Settings = z.infer<typeof SettingsSchema>;
 
-/** All known key names across the settings schema (top-level + caps sub-object). Used for "did you mean" hints. */
+/** Top-level key names of the settings schema. Used by the no-fence line fallback. */
+const TOP_LEVEL_SETTINGS_KEYS = Object.keys(SettingsSchema.shape);
+
+/** All known key names (top-level + caps sub-object). Used for "did you mean" hints. */
 export const SETTINGS_KEYS: readonly string[] = [
-  ...Object.keys(SettingsSchema.shape),
+  ...TOP_LEVEL_SETTINGS_KEYS,
   'model_per_day', 'model_per_card_per_day', 'research_per_day', 'static_per_day',
 ];
 
@@ -89,9 +92,9 @@ export type UserConfig = {
 const FENCE_OPEN = /^[ \t]*```[ \t]*(ya?ml)?[ \t]*$/im;
 const FENCE_CLOSE = /^[ \t]*```[ \t]*$/m;
 
-// Keys that look like YAML top-level settings lines for the no-fence fallback.
+// Keys that look like YAML top-level settings lines for the no-fence fallback (top-level only).
 const KNOWN_KEY_RE = new RegExp(
-  `^(${SETTINGS_KEYS.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})[ \\t]*:`,
+  `^(${TOP_LEVEL_SETTINGS_KEYS.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})[ \\t]*:`,
 );
 
 /** Levenshtein edit distance (bounded for performance). Returns `Infinity` if `> maxDist`. */
@@ -170,8 +173,8 @@ function extractLineFallback(desc: string): string | null {
       // indented line outside known block → prose, skip
       continue;
     }
-    // Blank line: reset continuation
-    if (line.trim() === '') { inKnownBlock = false; continue; }
+    // Blank line: keep (valid YAML structure), do not reset continuation
+    if (line.trim() === '') { kept.push(line); continue; }
     // Top-level key: value line
     if (KNOWN_KEY_RE.test(line)) {
       kept.push(line);

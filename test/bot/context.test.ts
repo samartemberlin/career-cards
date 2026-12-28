@@ -285,3 +285,75 @@ test('loadCardContext on a Profiles card has board \'profiles\' and job null', a
   assert.equal(ctx.card.url, 'https://trello.com/c/fakeprof');
   assert.equal(ctx.conversation.length, 0); // the only comment was the request itself
 });
+
+// ── boardKindOf: single-board mode ───────────────────────────────────────────
+
+const SINGLE_BOARDS: UserBoards = {
+  jobs: 'fa4e00000000000000000005',
+  profiles: 'fa4e0000000000000000000c',
+  system: 'fa4e0000000000000000000c', // same as profiles
+};
+
+function makeCard(idBoard: string, listName: string): TCardWithList {
+  return {
+    id: 'fa4e000000000000000000ab',
+    name: 'Test card',
+    desc: '',
+    idList: 'fa4e000000000000000000a1',
+    idBoard,
+    closed: false,
+    pos: 1,
+    shortUrl: 'https://trello.com/c/test',
+    list: { id: 'fa4e000000000000000000a1', name: listName },
+  };
+}
+
+test('boardKindOf single-board: ⚙️ System list → system', async () => {
+  const card = makeCard(SINGLE_BOARDS.profiles, '⚙️ System');
+  const a = { id: 'fa4e000000000000000000c1', cardId: card.id };
+  const ctx = await loadCardContext(makeApi(card), SINGLE_BOARDS, a, BOT_ID, []);
+  assert.equal(ctx.board, 'system');
+});
+
+test('boardKindOf single-board: ⚙️ Runs list → system', async () => {
+  const card = makeCard(SINGLE_BOARDS.profiles, '⚙️ Runs');
+  const a = { id: 'fa4e000000000000000000c2', cardId: card.id };
+  const ctx = await loadCardContext(makeApi(card), SINGLE_BOARDS, a, BOT_ID, []);
+  assert.equal(ctx.board, 'system');
+});
+
+test('boardKindOf single-board: bare "Runs" list → system (backward compat)', async () => {
+  const card = makeCard(SINGLE_BOARDS.profiles, 'Runs');
+  const a = { id: 'fa4e000000000000000000c3', cardId: card.id };
+  const ctx = await loadCardContext(makeApi(card), SINGLE_BOARDS, a, BOT_ID, []);
+  assert.equal(ctx.board, 'system');
+});
+
+test('boardKindOf single-board: 👤 My profile list → profiles', async () => {
+  const card = makeCard(SINGLE_BOARDS.profiles, '👤 My profile');
+  const a = { id: 'fa4e000000000000000000c4', cardId: card.id };
+  const ctx = await loadCardContext(makeApi(card), SINGLE_BOARDS, a, BOT_ID, []);
+  assert.equal(ctx.board, 'profiles');
+});
+
+test('boardKindOf single-board: Deal-breakers list → profiles (shared list)', async () => {
+  const card = makeCard(SINGLE_BOARDS.profiles, 'Deal-breakers');
+  const a = { id: 'fa4e000000000000000000c5', cardId: card.id };
+  const ctx = await loadCardContext(makeApi(card), SINGLE_BOARDS, a, BOT_ID, []);
+  assert.equal(ctx.board, 'profiles');
+});
+
+test('boardKindOf three-board: profiles board id → profiles', async () => {
+  const card = makeCard(BOARDS.profiles, 'Any list');
+  const a = { id: 'fa4e000000000000000000c6', cardId: card.id };
+  const ctx = await loadCardContext(makeApi(card), BOARDS, a, BOT_ID, []);
+  assert.equal(ctx.board, 'profiles');
+});
+
+test('boardKindOf three-board: system board id → system', async () => {
+  const card = makeCard(BOARDS.system, 'Config');
+  const a = { id: 'fa4e000000000000000000c7', cardId: card.id };
+  const ctx = await loadCardContext(makeApi(card), BOARDS, a, BOT_ID, []);
+  assert.equal(ctx.board, 'system');
+});
+

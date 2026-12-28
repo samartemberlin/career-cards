@@ -114,8 +114,10 @@ function systemColumn(lists: TList[], cards: TCard[], singleBoard = false): Colu
   const systemCards = singleBoard
     ? cols.filter((x) => isSystemListName(x.list.name)).flatMap((x) => x.cards)
     : cols.flatMap((x) => x.cards);
+  const label = singleBoard ? 'in the ⚙️ System list' : 'on the System board';
+  const where = singleBoard ? 'Settings board' : 'System board';
   return {
-    board: 'system', label: 'on the System board', where: 'System board', prefix: 'System',
+    board: 'system', label, where, prefix: 'System',
     cards: systemCards,
   };
 }
@@ -136,7 +138,7 @@ function readSystem(c: Collector, raw: Record<string, unknown>, lists: TList[], 
   const sources = pick(c, col, 'Sources', false, 'sources');
   const add: string[] = [];
   const drop: string[] = [];
-  const o: Origin = sources ? cardOrigin(col, 'Sources', sources) : { where: 'System board' };
+  const o: Origin = sources ? cardOrigin(col, 'Sources', sources) : { where: col.where };
   for (const cl of sources?.checklists ?? []) {
     const names = itemsOf([cl]);
     if (norm(cl.name) === 'add') add.push(...names);
@@ -151,7 +153,6 @@ function readSystem(c: Collector, raw: Record<string, unknown>, lists: TList[], 
 
 const SystemSchema = z.object({ settings: SettingsSchema, sources: SourcesSchema });
 
-/** True when both boards share the same id (single-board / Settings-board mode). */
 function isSingleBoard(boards: UserBoards): boolean {
   return boards.profiles === boards.system;
 }

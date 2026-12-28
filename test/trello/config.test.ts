@@ -128,3 +128,67 @@ test('readSettings returns Settings and throws ConfigInvalid naming the card', a
   assert.deepEqual(e2.problems.map((p) => p.where), ['System › Settings']);
   assert.match(e2.problems[0]!.message, /scoring_cap/);
 });
+
+// ── YAML fence and no-fence parsing ──────────────────────────────────────────
+
+test('parseYamlBlock: ```yml fence accepted', async () => {
+  const s = await setup((b) => { settingsOf(b).desc = '```yml\nproviders: [claude]\n```'; });
+  const config = await readUserConfig(s.api, s.boards);
+  assert.deepEqual(config.settings.providers, ['claude']);
+});
+
+test('parseYamlBlock: bare ``` fence (no tag) accepted', async () => {
+  const s = await setup((b) => { settingsOf(b).desc = '```\nproviders: [claude]\n```'; });
+  const config = await readUserConfig(s.api, s.boards);
+  assert.deepEqual(config.settings.providers, ['claude']);
+});
+
+test('parseYamlBlock: fence tag in any case accepted', async () => {
+  const s = await setup((b) => { settingsOf(b).desc = '```YAML\nproviders: [claude]\n```'; });
+  const config = await readUserConfig(s.api, s.boards);
+  assert.deepEqual(config.settings.providers, ['claude']);
+});
+
+test('parseYamlBlock: prose before and after fence is ignored', async () => {
+  const s = await setup((b) => {
+    settingsOf(b).desc = 'Settings for the run.\n```yaml\nproviders: [claude]\n```\nEdit the block above.';
+  });
+  const config = await readUserConfig(s.api, s.boards);
+  assert.deepEqual(config.settings.providers, ['claude']);
+});
+
+test('parseYamlBlock: no-fence line fallback with known keys', async () => {
+  const s = await setup((b) => {
+    settingsOf(b).desc = 'Here are my settings:\nproviders: [claude]\ntimezone: Europe/Berlin';
+  });
+  const config = await readUserConfig(s.api, s.boards);
+  assert.deepEqual(config.settings.providers, ['claude']);
+  assert.equal(config.settings.timezone, 'Europe/Berlin');
+});
+
+test('parseYamlBlock: no-fence with # comments in fallback', async () => {
+  const s = await setup((b) => {
+    settingsOf(b).desc = '# My settings\nproviders: [claude]\n# timezone comment\ntimezone: Europe/Berlin';
+  });
+  const config = await readUserConfig(s.api, s.boards);
+  assert.deepEqual(config.settings.providers, ['claude']);
+});
+
+test('parseYamlBlock: no-fence with blank line before list items (M6 fix)', async () => {
+  const s = await setup((b) => {
+    settingsOf(b).desc = 'providers: [claude]\nallowed_members:\n\n- samplebot';
+  });
+  const config = await readUserConfig(s.api, s.boards);
+  assert.deepEqual(config.settings.allowed_members, ['samplebot']);
+});
+
+test('parseYamlBlock: unknown key with "did you mean" hint', async () => {
+  const s = await setup((b) => {
+    settingsOf(b).desc = '```yaml\nproviders: [claude]\nlinkedin_description: 100\n```';
+  });
+  const problems = await problemsOf(s);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0]!.message, /linkedin_description/);
+  assert.match(problems[0]!.message, /did you mean.*linkedin_descriptions/);
+});
+

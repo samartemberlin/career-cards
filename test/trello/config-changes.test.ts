@@ -52,3 +52,39 @@ test('configChangesSince: empty when no changes', async () => {
   const result = await configChangesSince(api, PROFILES, new Date('2026-11-01T00:00:00Z'));
   assert.equal(result.length, 0);
 });
+
+// ── I3: list-based Runs card exclusion ────────────────────────────────────────
+
+test('configChangesSince: excludes desc edits on cards in a Runs list', async () => {
+  const { fake, api } = setup();
+  fake.addDescChange(PROFILES, 'My dream job', '2026-11-10T10:00:00.000Z', '👤 My profile');
+  fake.addDescChange(PROFILES, '✅ Nov 10 · 01:00 · manual · +4 cards', '2026-11-10T01:05:00.000Z', '⚙️ Runs');
+  const result = await configChangesSince(api, PROFILES, new Date('2026-11-01T00:00:00Z'));
+  assert.equal(result.length, 1);
+  assert.equal(result[0]!.card, 'My dream job');
+});
+
+test('configChangesSince: a ✅-titled card on a profile list is NOT excluded', async () => {
+  const { fake, api } = setup();
+  // User named a profile card with a checkmark — it should still count as a config change.
+  fake.addDescChange(PROFILES, '✅ Must haves', '2026-11-10T10:00:00.000Z', '👤 My profile');
+  const result = await configChangesSince(api, PROFILES, new Date('2026-11-01T00:00:00Z'));
+  assert.equal(result.length, 1);
+  assert.equal(result[0]!.card, '✅ Must haves');
+});
+
+test('configChangesSince: a card in a bare "Runs" list is excluded (backward compat)', async () => {
+  const { fake, api } = setup();
+  fake.addDescChange(PROFILES, '✅ Nov 10 · 01:00 · manual · +4 cards', '2026-11-10T01:05:00.000Z', 'Runs');
+  const result = await configChangesSince(api, PROFILES, new Date('2026-11-01T00:00:00Z'));
+  assert.equal(result.length, 0);
+});
+
+test('configChangesSince: desc edits with no listName are not excluded', async () => {
+  // Trello may omit data.list for some action types; treat as not a Runs card.
+  const { fake, api } = setup();
+  fake.addDescChange(PROFILES, 'My dream job', '2026-11-10T10:00:00.000Z');
+  const result = await configChangesSince(api, PROFILES, new Date('2026-11-01T00:00:00Z'));
+  assert.equal(result.length, 1);
+});
+
