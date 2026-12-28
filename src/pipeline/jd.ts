@@ -26,7 +26,7 @@ export type FetchLike = (
 ) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
 
 type AtsFetch = (dir: string, url: string, env: Record<string, string>, timeoutMs?: number) => Promise<string | null>;
-type LinkedinFetch = (id: string, o: { deadline?: number }) => Promise<string | null>;
+type LinkedinFetch = (id: string, o: { deadline?: number; cap?: number }) => Promise<string | null>;
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CAREER_OPS_DIR = join(__dir, '..', '..', 'career-ops');
@@ -90,14 +90,14 @@ export async function fetchJd(
     linkedinCap,
     pageOnly = false,
     // LinkedIn guest endpoint, paced and capped; injectable for tests.
-    linkedinFetch = (id: string, o: { deadline?: number }): Promise<string | null> =>
-      fetchLinkedinJd(id, { ...o, ...(linkedinCap !== undefined ? { cap: linkedinCap } : {}) }),
+    linkedinFetch = (id: string, o: { deadline?: number; cap?: number }): Promise<string | null> =>
+      fetchLinkedinJd(id, { ...o }),
   } = opts;
   const timeout = (ms: number): number => Math.max(1, Math.min(ms, deadline - Date.now()));
 
   if (!pageOnly && job.key.startsWith('linkedin:')) {
     const id = job.key.slice('linkedin:'.length);
-    const text = await linkedinFetch(id, { deadline });
+    const text = await linkedinFetch(id, { deadline, ...(linkedinCap !== undefined ? { cap: linkedinCap } : {}) });
     return text
       ? { jd: text.slice(0, MAX_TEXT), meta: { source: 'linkedin' } }
       : null;

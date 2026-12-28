@@ -4,6 +4,7 @@ import { extractJobPosting, htmlToText, normalizeEmploymentType } from '../../sr
 import { join } from 'node:path';
 import { fetchJd } from '../../src/pipeline/jd.ts';
 import type { FetchLike } from '../../src/pipeline/jd.ts';
+import { fetchLinkedinJd, resetLinkedinJdBudget } from '../../src/pipeline/sources/linkedin.ts';
 
 const longText = 'Sie koordinieren Projekte und organisieren Workshops. '.repeat(10);
 const page = (jp: object): string =>
@@ -165,4 +166,22 @@ test('fetchJd: JSON-LD gives title, company and city', async () => {
   assert.equal(r?.meta.title, 'Event & Venue Planner');
   assert.equal(r?.meta.company, 'Sample Events');
   assert.equal(r?.meta.location, 'Berlin');
+});
+
+test('fetchJd: linkedinCap threaded as cap through o to linkedinFetch; cap enforced (3rd call returns null)', async () => {
+  resetLinkedinJdBudget();
+  const jdHtml = `<div class="show-more-less-html__markup">${'x'.repeat(250)}</div>`;
+  const fakeFetch: FetchLike = async () => ({ ok: true, status: 200, text: async () => jdHtml });
+  const liOpts = { fetchImpl: fakeFetch, gapMs: 0, sleep: async () => {} };
+  const job = { key: 'linkedin:1', url: 'https://www.linkedin.com/jobs/view/1/' };
+
+  const callFetch = () =>
+    fetchJd(job, { linkedinCap: 2, linkedinFetch: (id, o) => fetchLinkedinJd(id, { ...o, ...liOpts }) });
+
+  const r1 = await callFetch();
+  const r2 = await callFetch();
+  const r3 = await callFetch();
+  assert.ok(r1 !== null, 'call 1 succeeds');
+  assert.ok(r2 !== null, 'call 2 succeeds');
+  assert.equal(r3, null, 'call 3: cap reached');
 });

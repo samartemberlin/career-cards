@@ -180,7 +180,7 @@ describe('processJobs', () => {
     assert.ok(result.every((r) => r.key.startsWith('linkedin:')), `only LinkedIn expected in result, got: ${result.map((r) => r.key).join(', ')}`);
   });
 
-  it('deadline/quota cut: LinkedIn jobs scored first, non-LinkedIn are the ones left', async () => {
+  it('quota cut: LinkedIn jobs scored first, non-LinkedIn hit quota', async () => {
     const liJobs = [0, 1, 2].map((i) => job(i, { key: `linkedin:${1000000 + i}` }));
     const otherJobs = [3, 4, 5].map((i) => job(i));
     // non-LinkedIn first in input; LinkedIn must score first so quota cuts non-LinkedIn
@@ -191,6 +191,16 @@ describe('processJobs', () => {
     assert.equal(result.length, 3);
     assert.ok(result.every((r) => r.key.startsWith('linkedin:')), `only LinkedIn expected, got: ${result.map((r) => r.key).join(', ')}`);
     assert.ok(!!stats.aborted);
+  });
+
+  it('deadline cut: all fetched jobs deferred by time when deadline is in the past', async () => {
+    const liJobs = [0, 1, 2].map((i) => job(i, { key: `linkedin:${1000000 + i}` }));
+    const otherJobs = [3, 4, 5].map((i) => job(i));
+    const { result, stats } = await run([...otherJobs, ...liJobs], {
+      opts: { cap: 10, maxLinkedinJd: 3, deadline: Date.now() - 1 },
+    });
+    assert.equal(result.length, 0);
+    assert.equal(stats.deferredBy.time, 6, 'all 6 jobs deferred by time');
   });
 
   it('quota after 2 scores → 2 results, aborted set, left counted', async () => {
