@@ -67,7 +67,9 @@ export function parseRunArgs(argv: string[]): {
   return { dryRun, trigger, ...(boardsFile !== undefined ? { boardsFile } : {}), ...(cap !== undefined ? { cap } : {}) };
 }
 
-/** Reads board ids from a JSON file (sample tool's state shape) or from env vars. */
+/** Reads board ids from a JSON file (sample tool's state shape) or from env vars.
+ *  SYSTEM_BOARD_ID / 'system' in the JSON is optional: absent or equal to PROFILES_BOARD_ID → single-board mode
+ *  where system cards live on the Settings (profiles) board. */
 export function resolveBoards(env: Env, file?: string): UserBoards {
   if (file) {
     let raw: unknown;
@@ -77,27 +79,29 @@ export function resolveBoards(env: Env, file?: string): UserBoards {
       throw new Error(`${file}: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      throw new Error(`${file}: expected an object with 'jobs', 'profiles' and 'system' string ids`);
+      throw new Error(`${file}: expected an object with 'jobs' and 'profiles' string ids`);
     }
     const obj = raw as Record<string, unknown>;
     const jobs = obj['jobs'];
     const profiles = obj['profiles'];
     const system = obj['system'];
-    if (typeof jobs !== 'string' || typeof profiles !== 'string' || typeof system !== 'string') {
-      throw new Error(`${file}: 'jobs', 'profiles' and 'system' must be non-empty strings`);
+    if (typeof jobs !== 'string' || typeof profiles !== 'string') {
+      throw new Error(`${file}: 'jobs' and 'profiles' must be non-empty strings`);
     }
-    return { jobs, profiles, system };
+    if (system !== undefined && typeof system !== 'string') {
+      throw new Error(`${file}: 'system' must be a non-empty string when present`);
+    }
+    return { jobs, profiles, system: (typeof system === 'string' && system !== profiles) ? system : profiles };
   }
   const missing: string[] = [];
   if (!env.JOBS_BOARD_ID) missing.push('JOBS_BOARD_ID');
   if (!env.PROFILES_BOARD_ID) missing.push('PROFILES_BOARD_ID');
-  if (!env.SYSTEM_BOARD_ID) missing.push('SYSTEM_BOARD_ID');
   if (missing.length) throw new Error(`Missing environment variables: ${missing.join(', ')}`);
-  return {
-    jobs: env.JOBS_BOARD_ID!,
-    profiles: env.PROFILES_BOARD_ID!,
-    system: env.SYSTEM_BOARD_ID!,
-  };
+  // Single-board mode when SYSTEM_BOARD_ID is absent or equal to PROFILES_BOARD_ID.
+  const system = (env.SYSTEM_BOARD_ID && env.SYSTEM_BOARD_ID !== env.PROFILES_BOARD_ID)
+    ? env.SYSTEM_BOARD_ID
+    : env.PROFILES_BOARD_ID!;
+  return { jobs: env.JOBS_BOARD_ID!, profiles: env.PROFILES_BOARD_ID!, system };
 }
 
 /** Shared with the service, which reads the same lock to answer `busy`. */

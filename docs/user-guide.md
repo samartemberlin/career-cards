@@ -1,15 +1,15 @@
 # User guide
 
-Every night the bot searches for jobs that fit what you wrote on your **Config** board and adds them to your **Jobs**
+Every night the bot searches for jobs that fit what you wrote on your **Settings** board and adds them to your **Jobs**
 board as cards, best first, each with a short summary. You sort them. When the results look wrong, you ask the bot why,
-fix your Config, and re-apply it.
+fix your Settings, and re-apply it.
 
 ## Your boards
 
-**Config** has one list per profile (one kind of job you're looking for), with fixed cards you answer in your own words:
-where you work, roles you'd take, words to avoid, your dream job, and so on. Notes in brackets are fine:
-`Avoid: Werkstudent (unless it's a paid internship for fresh graduates)`. Its **Config** list holds settings, such as
-the minimum score; its **Runs** list shows whether each run worked.
+**Settings** has one list per profile (one kind of job you're looking for), prefixed with 👤 (e.g. `👤 My profile`),
+with fixed cards you answer in your own words: where you work, roles you'd take, words to avoid, your dream job, and so
+on. Notes in brackets are fine: `Avoid: Werkstudent (unless it's a paid internship for fresh graduates)`. Its
+**⚙️ System** list holds the Settings and Sources cards; its **⚙️ Runs** list shows whether each run worked.
 
 **Jobs**, left to right:
 
@@ -21,7 +21,7 @@ the minimum score; its **Runs** list shows whether each run worked.
 | Interview | you were invited to any next stage | you |
 | Rejected | they said no after you applied | you |
 | Closed | the posting stopped taking applications before you applied | the bot, when it checks |
-| Irrelevant | no longer fits your Config, or scored below your minimum | the bot — below-min jobs on each run; other jobs when you refilter |
+| Irrelevant | no longer fits your Settings, or scored below your minimum | the bot — below-min jobs on each run; other jobs when you refilter |
 
 Every card that ever enters **To apply** gets the **Interesting** label, and keeps it wherever it goes next, so later
 you can still see which jobs you wanted, even ones you were too late for.
@@ -62,23 +62,36 @@ The nightly run also refreshes the board, so closed postings leave your run colu
 | Write | Where | The bot |
 |---|---|---|
 | `/bot why do I see this card?` | a job card | which profile it matched, the filters it passed, its score, and what to change if you don't want jobs like it |
-| `/bot not for me, too senior` | a job card | tells you which Config card to change and what to write |
-| `/bot would this card stay if I refilter?` | a job card | checks it against your Config as it is now; changes nothing |
+| `/bot not for me, too senior` | a job card | tells you which Settings card to change and what to write |
+| `/bot would this card stay if I refilter?` | a job card | checks it against your Settings as it is now; changes nothing |
 | `/bot why didn't I get https://…?` | anywhere | whether we search that site, which filter dropped the job, and what to change |
 | `/bot what other titles should I search?` | anywhere | job titles close to yours, to add to *Role names I'd take* |
-| `/bot refilter` | any Jobs card | applies your current Config and minimum score to all run columns (never To apply): cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. A card you dragged out of Irrelevant stays where you put it. The reply sums up what moved and why; if time ran out it says how many cards are left, and asking again continues from there |
+| `/bot refilter` | any Jobs card | applies your current Settings and minimum score to all run columns (never To apply): cards that no longer fit move to **Irrelevant**, cards it moved there earlier that fit again move back. A card you dragged out of Irrelevant stays where you put it. The reply sums up what moved and why; if time ran out it says how many cards are left, and asking again continues from there |
 
-A typical loop: ask *why do I see this card?* or say *not for me, …* → edit the Config card the bot names →
+A typical loop: ask *why do I see this card?* or say *not for me, …* → edit the Settings card the bot names →
 `/bot refilter` → read the summary.
 
 ### Anything else
 
-Ask anything about a card, your Config, your filters or a run: `/bot what does deferred mean?`. The bot answers without changing anything, with one exception: `/bot is this still open?` moves a card to Closed if the posting has closed. `/bot help` shows example sentences.
+Ask anything about a card, your Settings, your filters or a run: `/bot what does deferred mean?`. The bot answers without changing anything, with one exception: `/bot is this still open?` moves a card to Closed if the posting has closed. `/bot help` shows example sentences.
 
 ## What the bot won't do
 
-- **Edit your cards or your Config.** It tells you what to change; you change it.
+- **Edit your cards or your Settings.** It tells you what to change; you change it.
 - **Move cards when you tell it what happened** (*"I applied"*): drag the card yourself.
 - **Apply for you**, write CVs or cover letters: use career-ops in Claude Code for that.
-- **Undo.** Cards it moves stay visible in Closed or Irrelevant; drag one back if needed. After you fix your Config,
+- **Undo.** Cards it moves stay visible in Closed or Irrelevant; drag one back if needed. After you fix your Settings,
   `refilter` brings back the ones it moved to Irrelevant.
+
+## Migrating from three boards to two
+
+If you set up before this change, you have three boards: Jobs, Profiles, System. Here are the steps to merge to two:
+
+1. On the System board, open each list menu (⋯) → **Move list** → Board = **Profiles**, position = last. Do this for
+   the **System** list (holds Settings and Sources cards) and the **Runs** list.
+2. Rename the moved System list to **⚙️ System** and the Runs list to **⚙️ Runs** (if they don't have those names).
+3. Rename each profile list on the Profiles board to start with **👤 ** (e.g. `👤 My profile`).
+4. Rename the Profiles board to **Settings** (optional, cosmetic).
+5. Close the old System board (Board menu → **Close board**).
+6. In your repo **Settings → Secrets and variables → Actions → Variables**, delete `SYSTEM_BOARD_ID` (or set it to
+   the same value as `PROFILES_BOARD_ID`).

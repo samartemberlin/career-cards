@@ -34,9 +34,10 @@ node --env-file=<secrets-file> tools/onboard.ts \
   [--replace-webhooks]
 ```
 
-`RELAY_PATH_SECRET` must be in the env file. The tool creates the Trello boards and registers the
-relay webhook; it prints the four values to add as repo **variables**:
-`JOBS_BOARD_ID`, `PROFILES_BOARD_ID`, `SYSTEM_BOARD_ID`, `BOT_USERNAME`.
+`RELAY_PATH_SECRET` must be in the env file. The tool creates two Trello boards (Jobs and Settings) and registers the
+relay webhook; it prints the values to add as repo **variables**:
+`JOBS_BOARD_ID`, `PROFILES_BOARD_ID`, `BOT_USERNAME`.
+(`SYSTEM_BOARD_ID` is optional — set it only if you have an existing separate System board you want to keep.)
 
 ## 4. Self-hosted runner (optional)
 

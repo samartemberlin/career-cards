@@ -10,7 +10,7 @@ import { SaveIdsFailed, applyPlan, automationRule, checklistWriter, ensureWebhoo
 import { denyBoardListing } from '../../tools/sample/guard.ts';
 import { main } from '../../tools/onboard.ts';
 
-const ROLES: Role[] = ['jobs', 'profiles', 'system'];
+const ROLES: Role[] = ['jobs', 'profiles'];  // fresh setup = single-board mode (2 boards)
 const OWNER: TMember = { id: 'a1'.padEnd(24, '0'), username: 'usera' };
 const BOT: TMember = { id: 'b0'.padEnd(24, '0'), username: 'samplebot' };
 const WS = 'e'.repeat(24);
@@ -98,20 +98,24 @@ function cli(fake: FakeTrello, state: { ids: Partial<BoardIds>; saves?: number }
 const writes = (fake: FakeTrello) => fake.requests.filter((r) => r.method !== 'GET');
 
 /** Titles per list on each board, read straight from the fake. */
-async function titles(fake: FakeTrello, ids: BoardIds): Promise<Record<Role, Record<string, string[]>>> {
+async function titles(fake: FakeTrello, ids: BoardIds): Promise<Record<'jobs' | 'profiles', Record<string, string[]>>> {
   const raw = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
-  const out = {} as Record<Role, Record<string, string[]>>;
+  const out = {} as Record<'jobs' | 'profiles', Record<string, string[]>>;
   for (const r of ROLES) {
-    const lists = await raw.lists(ids[r], 'open');
-    const cards = await raw.cards(ids[r], { filter: 'open' });
-    out[r] = Object.fromEntries(lists.map((l) => [l.name, cards.filter((c) => c.idList === l.id).map((c) => c.name).sort()]));
+    const id = ids[r]!;
+    const lists = await raw.lists(id, 'open');
+    const cards = await raw.cards(id, { filter: 'open' });
+    (out as Record<Role, Record<string, string[]>>)[r] = Object.fromEntries(lists.map((l) => [l.name, cards.filter((c) => c.idList === l.id).map((c) => c.name).sort()]));
   }
   return out;
 }
 
-const expected = (): Record<Role, Record<string, string[]>> => {
+const expected = (): Record<'jobs' | 'profiles', Record<string, string[]>> => {
   const layout = starterLayout('usera');
-  return Object.fromEntries(ROLES.map((r) => [r, Object.fromEntries(layout[r].lists.map((l) => [l.name, l.cards.map((c) => c.name).sort()]))])) as Record<Role, Record<string, string[]>>;
+  return {
+    jobs: Object.fromEntries(layout.jobs.lists.map((l) => [l.name, l.cards.map((c) => c.name).sort()])),
+    profiles: Object.fromEntries(layout.settings.lists.map((l) => [l.name, l.cards.map((c) => c.name).sort()])),
+  };
 };
 
 describe('applyPlan through the CLI', () => {
@@ -124,9 +128,10 @@ describe('applyPlan through the CLI', () => {
     const after = first.out.slice(first.out.indexOf('After apply:'));
     assert.match(after, /Refused:\n  \(none\)\nWill do:\n  \(none\)\nCheck by hand:\n  Personal details is empty/);
     const ids = state.ids as BoardIds;
-    assert.ok(ROLES.every((r) => /^[0-9a-f]{24}$/.test(ids[r])));
+    assert.ok(ROLES.every((r) => /^[0-9a-f]{24}$/.test(ids[r]!)));
     assert.deepEqual(await titles(fake, ids), expected());
-    assert.match(first.out, new RegExp(`JOBS_BOARD_ID=${ids.jobs} PROFILES_BOARD_ID=${ids.profiles} SYSTEM_BOARD_ID=${ids.system}`));
+    assert.match(first.out, new RegExp(`JOBS_BOARD_ID=${ids.jobs} PROFILES_BOARD_ID=${ids.profiles}`));
+    assert.ok(!first.out.includes('SYSTEM_BOARD_ID='));
 
     fake.requests = [];
     const second = await run(['--workspace', WS]);
@@ -142,14 +147,14 @@ describe('applyPlan through the CLI', () => {
     const failing = twoMembers(fake, calls, { failNth: { method: 'POST', path: /^\/cards$/, n: 5 } });
     const first = await cli(fake, state, failing)(['--workspace', WS]);
     assert.equal(first.code, 1, first.out);
-    assert.match(first.out, /failed: Profiles: create card "Company size" in "Nice to have"/);
-    assert.equal(state.saves, 3);
+    assert.match(first.out, /failed: Settings: create card "Company size" in "Nice to have"/);
+    assert.equal(state.saves, 2);
     // Ids are saved as each board is created, before anything is put on it.
     assert.ok(calls.findIndex((c) => c.method === 'POST' && c.path === '/lists') > calls.findIndex((c) => c.path === '/boards'));
 
     const second = await cli(fake, state)(['--workspace', WS]);
     assert.equal(second.code, 0, second.out);
-    assert.equal(fake.requests.filter((r) => r.method === 'POST' && r.path === '/boards').length, 3);
+    assert.equal(fake.requests.filter((r) => r.method === 'POST' && r.path === '/boards').length, 2);
     assert.deepEqual(await titles(fake, state.ids as BoardIds), expected());
   });
 
@@ -158,11 +163,11 @@ describe('applyPlan through the CLI', () => {
     const state: { ids: Partial<BoardIds> } = { ids: {} };
     const first = await cli(fake, state, twoMembers(fake, [], { failNth: { method: 'POST', path: /^\/boards$/, n: 2 } }))(['--workspace', WS]);
     assert.equal(first.code, 1, first.out);
-    assert.deepEqual(Object.keys(state.ids).sort(), ['jobs', 'system']);
+    assert.deepEqual(Object.keys(state.ids).sort(), ['jobs']);
     assert.ok(!/BOARD_ID=/.test(first.out));
     const second = await cli(fake, state)(['--workspace', WS]);
     assert.equal(second.code, 0, second.out);
-    assert.equal(fake.requests.filter((r) => r.method === 'POST' && r.path === '/boards').length, 3);
+    assert.equal(fake.requests.filter((r) => r.method === 'POST' && r.path === '/boards').length, 2);
     assert.deepEqual(await titles(fake, state.ids as BoardIds), expected());
   });
 
@@ -177,7 +182,7 @@ describe('applyPlan through the CLI', () => {
     assert.deepEqual(by('POST', /^\/lists$/), ['samplebot']);
     assert.deepEqual(by('POST', /^\/cards$/), ['samplebot']);
     assert.deepEqual(by('POST', /^\/checklists/), ['samplebot']);
-    assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.includes('/members/')).length, 3);
+    assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.includes('/members/')).length, 2);
   });
 
   it('without an owner token the bot creates the boards and adds the user', async () => {
@@ -226,7 +231,7 @@ describe('applyPlan through the CLI', () => {
       const path = new URL(url instanceof Request ? url.url : String(url)).pathname.replace(/^\/1(?=\/)/, '');
       if ((init?.method ?? 'GET').toUpperCase() === 'GET' && /^\/boards\/[^/]+\/members$/.test(path)) {
         memberFetches++;
-        if (memberFetches > 3) {
+        if (memberFetches > 2) {  // first 2 reads are pre-plan check; after-apply re-reads trigger stranger
           const r = await base(url, init);
           const existing = await r.json() as unknown[];
           return new Response(JSON.stringify([...existing, stranger]), {
@@ -297,7 +302,8 @@ describe('applyPlan', () => {
     await cli(fake, state)(['--workspace', WS]);
     const ids = state.ids as BoardIds;
     const raw = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
-    const before = [...await raw.cards(ids.system, { filter: 'open', checklists: true }), ...await raw.cards(ids.profiles, { filter: 'open', checklists: true })];
+    // In single-board mode, all config and profile cards are on the profiles/settings board.
+    const before = await raw.cards(ids.profiles, { filter: 'open', checklists: true });
     const settings = before.find((c) => c.name === 'Settings')!;
     const edited = '```yaml\ntimezone: Europe/Paris\nproviders: [groq]\nallowed_members: [usera]\n```';
     fake.setCardDesc(settings.id, edited);
@@ -309,13 +315,13 @@ describe('applyPlan', () => {
     assert.equal(code, 0, out);
     const w = writes(fake);
     assert.deepEqual(w.map((r) => `${r.method} ${r.path}`), ['POST /cards']);
-    const now = [...await raw.cards(ids.system, { filter: 'open', checklists: true }), ...await raw.cards(ids.profiles, { filter: 'open', checklists: true })];
+    const now = await raw.cards(ids.profiles, { filter: 'open', checklists: true });
     assert.equal(now.find((c) => c.id === settings.id)!.desc, edited);
     for (const c of before.filter((x) => x.name !== 'My dream job')) {
       const n = now.find((x) => x.id === c.id)!;
       assert.deepEqual({ ...n, desc: '' }, { ...c, desc: '' });
     }
-    const bot = scopeUserBoards(clientFor(fake.fetch, 'bot'), ids);
+    const bot = scopeUserBoards(clientFor(fake.fetch, 'bot'), { jobs: ids.jobs, profiles: ids.profiles, system: ids.system ?? ids.profiles });
     // moveCard is intentionally on BotApi (guarded to Jobs board only); other card-editing names are not.
     assert.deepEqual(Object.keys(bot).filter((k) => k !== 'moveCard' && (/^(update|set|move|edit|rename)|^createChecklist$|^addCheckItem$/i.test(k))), []);
   });
@@ -326,9 +332,9 @@ describe('applyPlan', () => {
     await cli(fake, state)(['--workspace', WS]);
     const ids = state.ids as BoardIds;
     const raw = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
-    const sources = (await raw.cards(ids.system, { filter: 'open', checklists: true })).find((c) => c.name === 'Sources')!;
+    const sources = (await raw.cards(ids.profiles, { filter: 'open', checklists: true })).find((c) => c.name === 'Sources')!;
     fake.requests = [];
-    const w = checklistWriter(clientFor(fake.fetch, 'bot'), { boards: ROLES.map((r) => ids[r]), profilesBoard: ids.profiles }, new Set());
+    const w = checklistWriter(clientFor(fake.fetch, 'bot'), { boards: ROLES.map((r) => ids[r]!), profilesBoard: ids.profiles }, new Set());
     await assert.rejects(() => w.createChecklist(sources.id, 'More'), ImmutableCardError);
     await assert.rejects(() => w.addCheckItem(sources.checklists![0]!.id, 'x'), ImmutableCardError);
     assert.deepEqual(fake.requests, []);
@@ -372,7 +378,7 @@ describe('ensureWebhooks', () => {
     return { fake, ids: state.ids as BoardIds };
   }
 
-  it('ensureWebhooks: created, then exists on re-run', async () => {
+  it('ensureWebhooks: created, then exists on re-run (single-board = 2 webhooks)', async () => {
     const { fake, ids } = await boards();
     const bot = clientFor(fake.fetch, 'bot');
     const first = await ensureWebhooks(bot, ids, 'https://worker.example.com/trello');

@@ -70,8 +70,9 @@ test('bad timezone points to the Settings card', async () => {
   assert.match(problems[0]!.message, /Europe\/Atlantis/);
 });
 
-test('Settings without a YAML block is a problem', async () => {
-  const s = await setup((b) => { settingsOf(b).desc = 'timezone: Europe/Berlin'; });
+test('Settings with no YAML content at all is a problem', async () => {
+  // Bare key: value without a fence is now parsed via fallback; test with pure prose (no known keys).
+  const s = await setup((b) => { settingsOf(b).desc = 'Fill in your settings here.'; });
   const problems = await problemsOf(s);
   assert.equal(problems.length, 1);
   assert.equal(problems[0]!.where, 'System › Settings');

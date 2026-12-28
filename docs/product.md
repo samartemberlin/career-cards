@@ -31,7 +31,7 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 | Scoring with provider failover, pacing, clean stop on quota | [score.ts](../src/pipeline/score.ts), [llm.ts](../src/pipeline/llm.ts) |
 | Masking of personal details before any prompt | [privacy.ts](../src/privacy.ts) (the only builder of the scoring context), wired into the run in [run-once.ts](../src/run/run-once.ts) |
 | Job card, run column and summary card formats | [cards.ts](../src/trello/cards.ts) |
-| Config cards validated (Settings, Sources, Profiles board) | [schema.ts](../src/config/schema.ts), [profiles-board.ts](../src/trello/profiles-board.ts), read from Trello by [config.ts](../src/trello/config.ts); every problem reported at once with a link to its card |
+| Config cards validated (Settings, Sources, Settings board) | [schema.ts](../src/config/schema.ts), [profiles-board.ts](../src/trello/profiles-board.ts), read from Trello by [config.ts](../src/trello/config.ts); every problem reported at once with a link to its card |
 | Trello client (paced, with backoff and allCards paging) | [api.ts](../src/trello/api.ts), [client.ts](../src/trello/client.ts); [key loading](../src/trello/job-index.ts) built; scope guard built; private-board check built ([private.ts](../src/trello/private.ts)) |
 | Nightly run: run column, status card, `--dry-run` | [run-once.ts](../src/run/run-once.ts), CLI [run.ts](../src/run.ts) |
 | `/bot` catalogue and static commands | [catalogue.ts](../src/bot/catalogue.ts) |
@@ -39,7 +39,7 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 | Template repo, relay, onboarding tool | [template/](../template/), [relay/](../relay/), [onboard.ts](../tools/onboard.ts) ([plan](../tools/onboard/plan.ts), [apply](../tools/onboard/apply.ts)) |
 | Migration from samjobs | planned (PR 6) |
 | Router: `why-here`, `would-pass`, `not-for-me`, `similar-titles`, `explain_filter`; plain-word questions; `help` shows example sentences | [router.ts](../src/bot/router.ts), [tune.ts](../src/bot/tune.ts), [why.ts](../src/bot/why.ts), [stages/](../src/bot/stages/) |
-| `refilter`: applies the current Profiles board + min score to every open run column (never To apply); moves non-matching cards to Irrelevant and restores its own moves when they pass again; never moves a card you rescued; a cut-short refilter continues where it stopped | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
+| `refilter`: applies the current Settings board + min score to every open run column (never To apply); moves non-matching cards to Irrelevant and restores its own moves when they pass again; never moves a card you rescued; a cut-short refilter continues where it stopped | [refilter.ts](../src/bot/refilter.ts), [design](refilter-design.md) |
 
 ## Key scenarios
 
@@ -50,18 +50,18 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
    Settings keys: `scoring_cap`, `run_minutes`, `linkedin_descriptions` — see [user guide](user-guide.md) for tuning guidance.
 4. Create a column named by start time: summary card, then job cards best first. Jobs at or above `min_score` go in the column; below-minimum jobs go directly to Irrelevant with a refilter marker.
 5. Check whether jobs already on the board are still live (`refresh`); closed postings move to Closed.
-6. Archive the cards of run columns the user archived. Write one status card, `✅` or `❌`, on top of System › Runs.
+6. Archive the cards of run columns the user archived. Write one status card, `✅` or `❌`, on top of ⚙️ Runs.
 7. Jobs not scored (quota, cap) get no card and are picked up next run.
 
 **`/bot` command**
-1. The user comments `/bot <verb> [args]` or a question on any of their three boards. The keyword is `bot_keyword` in Settings and starts with `/`; `@<bot username>` also works.
+1. The user comments `/bot <verb> [args]` or a question on any of their boards. The keyword is `bot_keyword` in Settings and starts with `/`; `@<bot username>` also works.
 2. The gate drops unsigned, foreign, repeated or non-member comments silently; over-cap ones get a one-line refusal.
 3. A known verb runs its action; anything else goes to the router, which answers or picks one action. The reply is posted as a comment.
 
 **Onboarding**
 1. Create a private repo from `samartemberlin/career-cards-template` and configure it ([template/README.md](../template/README.md)).
-2. Run `tools/onboard.ts --relay <relay> --repo <owner>/<repo>`: three private boards (Jobs, Profiles, System), bot added, relay webhook registered; it prints the board IDs to set as repo variables.
-3. Fill `Settings` and answer the Profiles cards (Deal-breakers, Nice to have, one profile list, About me); comment `/bot help` on the System board.
+2. Run `tools/onboard.ts --relay <relay> --repo <owner>/<repo>`: two private boards (Jobs, Settings), bot added, relay webhook registered; it prints `JOBS_BOARD_ID` and `PROFILES_BOARD_ID` to set as repo variables.
+3. Fill the Settings card in ⚙️ System; answer the profile cards (Deal-breakers, Nice to have, 👤 profile lists, About me); comment `/bot help` on any card.
 
 **Migration from samjobs** (per user, samjobs keeps running until cutover)
 1. Test user with made-up profile on test boards: three clean nightly runs.

@@ -2,6 +2,7 @@ import type { TList, TCard } from './api.ts';
 import { DEAL_BREAKERS, NICE_TO_HAVE, PROFILE, ABOUT_ME, LISTS, answerOf } from '../config/cards.ts';
 import type { CardKey, CardSpec } from '../config/cards.ts';
 import type { CardRef, ConfigProblem } from './config.ts';
+import { isProfileListName, isSystemListName, isRunsListName, stripProfilePrefix } from './list-roles.ts';
 
 export type BoardCard = { key: CardKey; name: string; text: string; ref: CardRef };
 export type ProfileCards = { name: string; active: boolean; cards: BoardCard[] };
@@ -94,13 +95,14 @@ function readFixedList(
   });
 }
 
-function readProfileCol(col: { list: TList; cards: TCard[] }, problems: ConfigProblem[]): ProfileCards {
-  const listName = col.list.name.trim();
+function readProfileCol(col: { list: TList; cards: TCard[] }, problems: ConfigProblem[], displayName?: string): ProfileCards {
+  const listName = displayName ?? col.list.name.trim();
   const c: Col = { name: listName, cards: col.cards };
 
   const activeSpec = PROFILE.find((s) => s.key === 'active')!;
   const activeCard = pickCard(c, activeSpec, problems);
-  let active = false;
+  // Missing Active card → active by default; present card is honoured.
+  let active = !activeCard;
 
   if (activeCard) {
     const text = answerOf(activeSpec, activeCard.desc).toLowerCase();
@@ -126,49 +128,85 @@ function readProfileCol(col: { list: TList; cards: TCard[] }, problems: ConfigPr
   return { name: listName, active, cards };
 }
 
-/** Collects every problem, like readUserConfig; the caller throws ConfigInvalid. */
+// Card names from all profile-card specs — used to detect ignored lists that look like profiles.
+const PROFILE_SPEC_NAMES = new Set<string>([
+  ...DEAL_BREAKERS, ...NICE_TO_HAVE, ...PROFILE, ...ABOUT_ME,
+].map((s) => norm(s.name)));
+
+/** Collects every problem, like readUserConfig; the caller throws ConfigInvalid.
+ *  Pass `singleBoard: true` on the unified Settings board: only 👤-prefixed lists are profile columns,
+ *  ⚙️ System/Runs lists are skipped, and other non-fixed lists emit a warning when they look like profiles. */
 export function readProfilesBoard(
   lists: TList[],
   cards: TCard[],
-): { board: ProfilesBoard | null; problems: ConfigProblem[] } {
+  opts: { singleBoard?: boolean } = {},
+): { board: ProfilesBoard | null; problems: ConfigProblem[]; warnings: string[] } {
+  const { singleBoard = false } = opts;
   const problems: ConfigProblem[] = [];
+  const warnings: string[] = [];
   const all = openCols(lists, cards);
 
   const FIXED = new Set([norm(LISTS.dealBreakers), norm(LISTS.niceToHave), norm(LISTS.aboutMe), 'originals']);
 
-  // Detect duplicate names among all non-Originals open lists.
-  const seenNames = new Map<string, string>();
+  // Profile column map: key is the stripped display name (lowercase) so duplicates are caught after prefix removal.
+  const profileColMap = new Map<string, { list: TList; cards: TCard[]; displayName: string }>();
   const dupeKeys = new Set<string>();
-  for (const { list } of all) {
-    const key = norm(list.name);
+
+  for (const col of all) {
+    const rawName = col.list.name;
+    const key = norm(rawName);
     if (key === 'originals') continue;
-    if (seenNames.has(key)) {
-      if (!dupeKeys.has(key)) {
-        problems.push({ message: `two open columns named "${seenNames.get(key)!}", rename or archive one`, where: 'Profiles board' });
-        dupeKeys.add(key);
+
+    if (singleBoard) {
+      // ⚙️ lists: skip entirely
+      if (isSystemListName(rawName) || isRunsListName(rawName)) continue;
+      // 👤 lists: profile columns
+      if (isProfileListName(rawName)) {
+        const displayName = stripProfilePrefix(rawName);
+        const displayKey = norm(displayName);
+        if (profileColMap.has(displayKey)) {
+          if (!dupeKeys.has(displayKey)) {
+            problems.push({ message: `two open columns with the same profile name "${displayName}", rename or archive one`, where: 'Settings board' });
+            dupeKeys.add(displayKey);
+          }
+        } else if (!FIXED.has(displayKey)) {
+          profileColMap.set(displayKey, { ...col, displayName });
+        }
+        continue;
+      }
+      // Fixed lists (Deal-breakers, Nice to have, About me): kept for fixed-list reading below, skip here
+      if (FIXED.has(key)) continue;
+      // Any other list: ignored — warn if it has profile-like card names
+      const hasProfileCard = col.cards.some((c) => PROFILE_SPEC_NAMES.has(norm(c.name)));
+      if (hasProfileCard) {
+        warnings.push(`list "${rawName.trim()}" looks like a profile; start its name with 👤 to use it`);
       }
     } else {
-      seenNames.set(key, list.name.trim());
+      // Three-board mode: all non-fixed lists are profiles; strip 👤 prefix if present
+      if (FIXED.has(key)) continue;
+      const displayName = stripProfilePrefix(rawName);
+      const displayKey = norm(displayName);
+      if (profileColMap.has(displayKey)) {
+        if (!dupeKeys.has(displayKey)) {
+          problems.push({ message: `two open columns named "${profileColMap.get(displayKey)!.displayName}", rename or archive one`, where: 'Profiles board' });
+          dupeKeys.add(displayKey);
+        }
+      } else {
+        profileColMap.set(displayKey, { ...col, displayName });
+      }
     }
   }
 
   const dealBreakers = readFixedList(all, LISTS.dealBreakers, DEAL_BREAKERS, problems);
   const niceToHave = readFixedList(all, LISTS.niceToHave, NICE_TO_HAVE, problems);
 
-  // Collect profile lists: not fixed, not Originals; keep only the first occurrence of each name.
-  const profileColMap = new Map<string, { list: TList; cards: TCard[] }>();
-  for (const col of all) {
-    const key = norm(col.list.name);
-    if (FIXED.has(key)) continue;
-    if (!profileColMap.has(key)) profileColMap.set(key, col);
-  }
   const profileCols = [...profileColMap.values()];
 
   if (profileCols.length === 0) {
-    problems.push({ message: 'no profile column found', where: 'Profiles board' });
+    problems.push({ message: 'no profile column found', where: singleBoard ? 'Settings board' : 'Profiles board' });
   }
 
-  const profiles = profileCols.map((col) => readProfileCol(col, problems));
+  const profiles = profileCols.map((col) => readProfileCol(col, problems, col.displayName));
 
   if (profiles.length > 0 && profiles.every((p) => !p.active)) {
     problems.push({ message: 'at least one profile must be active', where: 'Profiles board' });
@@ -228,6 +266,6 @@ export function readProfilesBoard(
     }
   }
 
-  if (problems.length > 0) return { board: null, problems };
-  return { board: { dealBreakers, niceToHave, profiles, cv, personalDetails }, problems: [] };
+  if (problems.length > 0) return { board: null, problems, warnings };
+  return { board: { dealBreakers, niceToHave, profiles, cv, personalDetails }, problems: [], warnings };
 }

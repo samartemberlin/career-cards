@@ -1,6 +1,7 @@
-import type { BotApi, TComment } from '../trello/api.ts';
+import type { BotApi, TComment, TCardWithList } from '../trello/api.ts';
 import type { UserBoards } from '../trello/scoped.ts';
 import type { CommentAction } from '../serve/gate.ts';
+import { isSystemListName, isRunsListName } from '../trello/list-roles.ts';
 import { parseJobKey, parseJobLink, parseTitleScore, parseJobTrace, isRunSummaryTitle } from '../trello/cards.ts';
 import type { JobTrace } from '../trello/cards.ts';
 
@@ -86,10 +87,15 @@ export function parseJobCard(name: string, desc: string): JobFields | null {
   return { key, company, title, url, location, posted, deadline, why, jd, score: parseTitleScore(name) };
 }
 
-function boardKindOf(idBoard: string, boards: UserBoards): BoardKind {
-  if (idBoard === boards.jobs) return 'jobs';
-  if (idBoard === boards.profiles) return 'profiles';
-  return 'system';
+function boardKindOf(card: TCardWithList, boards: UserBoards): BoardKind {
+  if (card.idBoard === boards.jobs) return 'jobs';
+  if (boards.profiles !== boards.system) {
+    // Three-board mode: classify by board id
+    return card.idBoard === boards.profiles ? 'profiles' : 'system';
+  }
+  // Single-board mode: classify by list name emoji prefix
+  if (isSystemListName(card.list.name) || isRunsListName(card.list.name)) return 'system';
+  return 'profiles';
 }
 
 /** Assembles the full context for a webhook comment, using comments the gate already read.
@@ -102,7 +108,7 @@ export async function loadCardContext(
   comments: TComment[],
 ): Promise<CardContext> {
   const card = await api.card(a.cardId);
-  const board = boardKindOf(card.idBoard, boards);
+  const board = boardKindOf(card, boards);
 
   const conversation: ConversationItem[] = comments
     .filter((c) => c.id !== a.id)

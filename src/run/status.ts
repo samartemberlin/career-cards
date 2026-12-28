@@ -1,4 +1,5 @@
 import type { TCard, TList, BotApi } from '../trello/api.ts';
+import { isRunsListName, RUNS_LIST_SINGLE } from '../trello/list-roles.ts';
 import { DESC_LIMIT } from '../trello/cards.ts';
 import { readingText } from '../compile/reading.ts';
 import { RULE_TEXT } from '../compile/filter.ts';
@@ -258,17 +259,20 @@ export function parseStatusCard(c: { name: string; desc: string }): { state: Run
   return { state: state as RunState, start };
 }
 
-/** Returns the open list named 'Runs' on the system board, creating it at the bottom when asked. */
+/** Returns the open Runs list on the system board, creating it when asked.
+ *  Matches the legacy "Runs" name (three-board mode) and the ⚙️ Runs name (single-board mode).
+ *  Creates "⚙️ Runs" in single-board mode (systemBoard === profilesBoard), "Runs" otherwise. */
 export async function findRunsList(
   api: BotApi,
   systemBoard: string,
-  o: { create: boolean },
+  o: { create: boolean; singleBoard?: boolean },
 ): Promise<TList | null> {
   const lists = await api.lists(systemBoard, 'open');
-  const found = lists.find((l) => l.name.trim() === RUNS_LIST);
+  const found = lists.find((l) => l.name.trim() === RUNS_LIST || isRunsListName(l.name));
   if (found) return found;
   if (!o.create) return null;
-  return api.createList(systemBoard, RUNS_LIST, 'bottom');
+  const name = o.singleBoard ? RUNS_LIST_SINGLE : RUNS_LIST;
+  return api.createList(systemBoard, name, 'bottom');
 }
 
 /** Creates a new status card at the top of the given list. */

@@ -33,9 +33,10 @@ export type ServeConfig = {
   runHeapMb?: number;
 };
 
+// SYSTEM_BOARD_ID is optional: absent or equal to PROFILES_BOARD_ID → single-board mode.
 const REQUIRED = [
   'TRELLO_KEY', 'TRELLO_TOKEN', 'TRELLO_APP_SECRET', 'TRIGGER_SECRET', 'PUBLIC_URL',
-  'JOBS_BOARD_ID', 'PROFILES_BOARD_ID', 'SYSTEM_BOARD_ID',
+  'JOBS_BOARD_ID', 'PROFILES_BOARD_ID',
 ] as const;
 
 export const TRIGGER_SECRET_MIN = 32;
@@ -127,7 +128,7 @@ export async function main(
 
   const api = scopeUserBoards(o.trello ?? createTrelloClient(cfg.trello), cfg.boards);
   const me = await api.me();
-  for (const id of [cfg.boards.jobs, cfg.boards.profiles, cfg.boards.system]) await api.board(id);
+  for (const id of [...new Set([cfg.boards.jobs, cfg.boards.profiles, cfg.boards.system])]) await api.board(id);
   const metrics = startMetrics({ log, runPid: () => local?.pid(), ...(local && heapMb !== undefined ? { runHeapMb: heapMb } : {}) });
 
   const deps: DispatchDeps = {

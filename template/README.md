@@ -37,8 +37,8 @@ In **Settings → Secrets and variables → Actions → Variables**, add:
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `JOBS_BOARD_ID` | Yes | Trello jobs board id |
-| `PROFILES_BOARD_ID` | Yes | Trello profiles board id |
-| `SYSTEM_BOARD_ID` | Yes | Trello system board id |
+| `PROFILES_BOARD_ID` | Yes | Trello Settings board id (profile lists + ⚙️ System + ⚙️ Runs) |
+| `SYSTEM_BOARD_ID` | No | Legacy: separate System board id; omit to use single-board mode |
 | `BOT_USERNAME` | Yes | Trello bot account username |
 | `RUNNER` | No | `runs-on` target as a JSON string, e.g. `["self-hosted","career-cards"]`. When set, all workflows run on that runner. Leave unset to use GitHub-hosted runners (`ubuntu-latest`). See [ops/runner/README.md](https://github.com/samartemberlin/career-cards/blob/main/ops/runner/README.md) for setup. |
 

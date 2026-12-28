@@ -151,14 +151,14 @@ test('resolveBoards: non-string ids are rejected', () => {
   }
 });
 
-test('resolveBoards: names the missing env variables', () => {
+test('resolveBoards: names the missing env variables (SYSTEM_BOARD_ID optional)', () => {
   assert.throws(
     () => resolveBoards({}),
     (e: unknown) => {
       assert.ok(e instanceof Error);
       assert.ok(e.message.includes('JOBS_BOARD_ID'), 'should mention JOBS_BOARD_ID');
       assert.ok(e.message.includes('PROFILES_BOARD_ID'), 'should mention PROFILES_BOARD_ID');
-      assert.ok(e.message.includes('SYSTEM_BOARD_ID'), 'should mention SYSTEM_BOARD_ID');
+      // SYSTEM_BOARD_ID is optional; it may or may not appear in the error
       return true;
     },
   );
@@ -171,7 +171,7 @@ test('resolveBoards: names only the missing variables when some are set', () => 
       assert.ok(e instanceof Error);
       assert.ok(!e.message.includes('JOBS_BOARD_ID'), 'should not mention present JOBS_BOARD_ID');
       assert.ok(e.message.includes('PROFILES_BOARD_ID'), 'should mention missing PROFILES_BOARD_ID');
-      assert.ok(e.message.includes('SYSTEM_BOARD_ID'), 'should mention missing SYSTEM_BOARD_ID');
+      // SYSTEM_BOARD_ID is optional in single-board mode; not required in the error message
       return true;
     },
   );

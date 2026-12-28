@@ -40,11 +40,12 @@ const ENV = {
 };
 const CALLBACK = 'https://bot.example/trello';
 
-test('parseServeEnv names every missing variable', () => {
+test('parseServeEnv names every missing variable (SYSTEM_BOARD_ID optional in single-board mode)', () => {
   assert.throws(() => parseServeEnv({}), (e: unknown) => {
     assert.ok(e instanceof UsageError);
+    // SYSTEM_BOARD_ID is optional (single-board mode uses PROFILES_BOARD_ID as system).
     for (const k of ['TRELLO_KEY', 'TRELLO_TOKEN', 'TRELLO_APP_SECRET', 'TRIGGER_SECRET', 'PUBLIC_URL',
-      'JOBS_BOARD_ID', 'PROFILES_BOARD_ID', 'SYSTEM_BOARD_ID']) assert.match(e.message, new RegExp(k));
+      'JOBS_BOARD_ID', 'PROFILES_BOARD_ID']) assert.match(e.message, new RegExp(k));
     return true;
   });
 });

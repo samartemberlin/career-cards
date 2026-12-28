@@ -40,6 +40,12 @@ export const SettingsSchema = z.object({
 }).strict();
 export type Settings = z.infer<typeof SettingsSchema>;
 
+/** All known key names across the settings schema (top-level + caps sub-object). Used for "did you mean" hints. */
+export const SETTINGS_KEYS: readonly string[] = [
+  ...Object.keys(SettingsSchema.shape),
+  'model_per_day', 'model_per_card_per_day', 'research_per_day', 'static_per_day',
+];
+
 function isFormatterZone(tz: string): boolean {
   try {
     new Intl.DateTimeFormat('en', { timeZone: tz });
@@ -69,16 +75,135 @@ export const CompanySourceSchema = z.string().transform((item, ctx) => {
 export const SourcesSchema = z.object({ add: z.array(CompanySourceSchema), drop: z.array(z.string().min(1)) });
 export type Sources = z.infer<typeof SourcesSchema>;
 
-export type UserConfig = { settings: Settings; sources: Sources; board: ProfilesBoard; sharedCv: string; personalDetails: string[] };
+/** Non-fatal config notices (e.g. ignored list looks like a profile). Threaded to the run's warnings. */
+export type UserConfig = {
+  settings: Settings;
+  sources: Sources;
+  board: ProfilesBoard;
+  sharedCv: string;
+  personalDetails: string[];
+  notices: string[];
+};
 
-const YAML_BLOCK = /```yaml[ \t]*\r?\n([\s\S]*?)```/;
+// Accept ```yaml, ```yml, ``` (no tag), any case, optional trailing whitespace.
+const FENCE_OPEN = /^[ \t]*```[ \t]*(ya?ml)?[ \t]*$/im;
+const FENCE_CLOSE = /^[ \t]*```[ \t]*$/m;
+
+// Keys that look like YAML top-level settings lines for the no-fence fallback.
+const KNOWN_KEY_RE = new RegExp(
+  `^(${SETTINGS_KEYS.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})[ \\t]*:`,
+);
+
+/** Levenshtein edit distance (bounded for performance). Returns `Infinity` if `> maxDist`. */
+function editDistance(a: string, b: string, maxDist = 4): number {
+  if (Math.abs(a.length - b.length) > maxDist) return Infinity;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  const curr = new Array<number>(b.length + 1);
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      curr[j] = a[i - 1] === b[j - 1]
+        ? prev[j - 1]!
+        : 1 + Math.min(prev[j]!, curr[j - 1]!, prev[j - 1]!);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j]!;
+  }
+  const d = prev[b.length]!;
+  return d > maxDist ? Infinity : d;
+}
+
+/** Returns the closest known settings key within edit distance 2 (or ⌊len/5⌋ for longer keys). */
+function closestKey(key: string): string | null {
+  const threshold = Math.max(2, Math.floor(key.length / 5));
+  let best: string | null = null;
+  let bestDist = Infinity;
+  for (const k of SETTINGS_KEYS) {
+    const d = editDistance(key, k, threshold);
+    if (d < bestDist) { bestDist = d; best = k; }
+  }
+  return bestDist <= threshold ? best : null;
+}
+
+/** Builds a user-readable "did you mean X?" hint for unrecognized Zod key issues. */
+export function unknownKeyHint(issue: z.ZodIssue): string {
+  if (issue.code !== z.ZodIssueCode.unrecognized_keys) return issue.message;
+  const keys: string[] = (issue as z.ZodIssue & { keys: string[] }).keys ?? [];
+  const parts = keys.map((k) => {
+    const s = closestKey(k);
+    return s ? `'${k}' (did you mean '${s}'?)` : `'${k}'`;
+  });
+  return `Unrecognized key(s): ${parts.join(', ')}`;
+}
+
+/** Finds the first code fence (yaml / yml / no-tag) and returns its body, or null if none found. */
+function extractFenceBody(desc: string): string | null {
+  const lines = desc.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!FENCE_OPEN.test(lines[i]!)) continue;
+    // Find matching close fence
+    for (let j = i + 1; j < lines.length; j++) {
+      if (FENCE_CLOSE.test(lines[j]!)) {
+        return lines.slice(i + 1, j).join('\n');
+      }
+    }
+  }
+  return null;
+}
+
+/** Extracts YAML-like lines from a description when no code fence is present.
+ *  Keeps: top-level `known-key: ...` lines, their indented continuations, `- item` list lines, `# comments`.
+ *  Skips prose lines. Returns null when nothing usable is found. */
+function extractLineFallback(desc: string): string | null {
+  const lines = desc.split(/\r?\n/);
+  const kept: string[] = [];
+  let inKnownBlock = false;
+
+  for (const line of lines) {
+    if (/^[ \t]*#/.test(line)) {
+      // YAML comment: always keep
+      kept.push(line);
+      continue;
+    }
+    // Indented or list continuation
+    if (/^[ \t]/.test(line) || /^-[ \t]/.test(line)) {
+      if (inKnownBlock) { kept.push(line); continue; }
+      // indented line outside known block → prose, skip
+      continue;
+    }
+    // Blank line: reset continuation
+    if (line.trim() === '') { inKnownBlock = false; continue; }
+    // Top-level key: value line
+    if (KNOWN_KEY_RE.test(line)) {
+      kept.push(line);
+      inKnownBlock = true;
+    } else {
+      inKnownBlock = false;
+      // prose line, skip
+    }
+  }
+
+  return kept.length ? kept.join('\n') : null;
+}
 
 export function parseYamlBlock(desc: string): unknown {
-  const m = YAML_BLOCK.exec(desc);
-  if (!m) throw new ConfigError('no ```yaml block in the card description');
-  try {
-    return load(m[1]!);
-  } catch (e) {
-    throw new ConfigError(`invalid YAML in the card description: ${String(e)}`);
+  const body = extractFenceBody(desc);
+  if (body !== null) {
+    try {
+      return load(body);
+    } catch (e) {
+      throw new ConfigError(`invalid YAML in the card description: ${String(e)}`);
+    }
   }
+
+  // No fence: try line-by-line extraction of known keys
+  const fallback = extractLineFallback(desc);
+  if (fallback !== null) {
+    try {
+      return load(fallback);
+    } catch (e) {
+      throw new ConfigError(`invalid YAML in the card description: ${String(e)}`);
+    }
+  }
+
+  throw new ConfigError('no YAML block in the card description');
 }

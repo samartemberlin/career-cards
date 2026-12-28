@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import type { TCard, TChecklist, TList, BotApi } from './api.ts';
-import { ConfigError, SettingsSchema, SourcesSchema, parseYamlBlock } from '../config/schema.ts';
+import { ConfigError, SettingsSchema, SourcesSchema, parseYamlBlock, unknownKeyHint } from '../config/schema.ts';
 import type { Settings, UserConfig } from '../config/schema.ts';
 import { readProfilesBoard } from './profiles-board.ts';
+import { isSystemListName } from './list-roles.ts';
 import type { UserBoards } from './scoped.ts';
 export type { UserBoards } from './scoped.ts';
 export type CardRef = { id: string; name: string; url: string; board: 'profiles' | 'system' };
@@ -48,7 +49,8 @@ class Collector {
     for (const path of covers) this.reported.add(path);
   }
 
-  issue(path: (string | number)[], message: string): void {
+  issue(path: (string | number)[], issue: z.ZodIssue | string): void {
+    const message = typeof issue === 'string' ? issue : unknownKeyHint(issue);
     const keys = path.map(String);
     for (let n = keys.length; n >= 0; n--) {
       if (this.reported.has(keys.slice(0, n).join('.'))) return;
@@ -104,10 +106,17 @@ function columns(lists: TList[], cards: TCard[]): { list: TList; cards: TCard[] 
   return open.map((list) => ({ list, cards: cards.filter((c) => !c.closed && c.idList === list.id).sort((a, b) => a.pos - b.pos) }));
 }
 
-function systemColumn(lists: TList[], cards: TCard[]): Column {
+/** Returns a Column for the system cards.
+ *  In single-board mode: only cards from the ⚙️ System list.
+ *  In three-board mode: all open cards on the system board. */
+function systemColumn(lists: TList[], cards: TCard[], singleBoard = false): Column {
+  const cols = columns(lists, cards);
+  const systemCards = singleBoard
+    ? cols.filter((x) => isSystemListName(x.list.name)).flatMap((x) => x.cards)
+    : cols.flatMap((x) => x.cards);
   return {
     board: 'system', label: 'on the System board', where: 'System board', prefix: 'System',
-    cards: columns(lists, cards).flatMap((x) => x.cards),
+    cards: systemCards,
   };
 }
 
@@ -120,8 +129,8 @@ function readSettingsCard(c: Collector, raw: Record<string, unknown>, col: Colum
   }
 }
 
-function readSystem(c: Collector, raw: Record<string, unknown>, lists: TList[], cards: TCard[]): void {
-  const col = systemColumn(lists, cards);
+function readSystem(c: Collector, raw: Record<string, unknown>, lists: TList[], cards: TCard[], singleBoard = false): void {
+  const col = systemColumn(lists, cards, singleBoard);
   readSettingsCard(c, raw, col);
 
   const sources = pick(c, col, 'Sources', false, 'sources');
@@ -142,33 +151,52 @@ function readSystem(c: Collector, raw: Record<string, unknown>, lists: TList[], 
 
 const SystemSchema = z.object({ settings: SettingsSchema, sources: SourcesSchema });
 
-/** Reads the Profiles and System boards. Every problem is collected, then thrown once as ConfigInvalid. */
+/** True when both boards share the same id (single-board / Settings-board mode). */
+function isSingleBoard(boards: UserBoards): boolean {
+  return boards.profiles === boards.system;
+}
+
+/** Reads the Profiles/Settings and System boards. Every problem is collected, then thrown once as ConfigInvalid.
+ *  Single-board mode (boards.profiles === boards.system): makes two API calls instead of four; uses ⚙️ System
+ *  list for settings/sources and 👤-prefixed lists for profiles. */
 export async function readUserConfig(api: Pick<BotApi, 'lists' | 'cards'>, boards: UserBoards): Promise<UserConfig> {
-  const [pLists, pCards, sLists, sCards] = await Promise.all([
-    api.lists(boards.profiles, 'open'),
-    api.cards(boards.profiles, { filter: 'open' }),
-    api.lists(boards.system, 'open'),
-    api.cards(boards.system, { filter: 'open', checklists: true }),
-  ]);
+  const singleBoard = isSingleBoard(boards);
+  let pLists: TList[], pCards: TCard[], sLists: TList[], sCards: TCard[];
+  if (singleBoard) {
+    [pLists, sCards] = await Promise.all([
+      api.lists(boards.profiles, 'open'),
+      api.cards(boards.profiles, { filter: 'open', checklists: true }),
+    ]);
+    pCards = sCards;
+    sLists = pLists;
+  } else {
+    [pLists, pCards, sLists, sCards] = await Promise.all([
+      api.lists(boards.profiles, 'open'),
+      api.cards(boards.profiles, { filter: 'open' }),
+      api.lists(boards.system, 'open'),
+      api.cards(boards.system, { filter: 'open', checklists: true }),
+    ]);
+  }
   const c = new Collector();
   const raw: Record<string, unknown> = {};
-  readSystem(c, raw, sLists, sCards);
+  readSystem(c, raw, sLists, sCards, singleBoard);
   const parsed = SystemSchema.safeParse(raw);
-  if (!parsed.success) for (const issue of parsed.error.issues) c.issue(issue.path, issue.message);
-  const { board, problems } = readProfilesBoard(pLists, pCards);
+  if (!parsed.success) for (const issue of parsed.error.issues) c.issue(issue.path, issue);
+  const { board, problems, warnings } = readProfilesBoard(pLists, pCards, { singleBoard });
   c.problems.push(...problems);
   if (c.problems.length || !parsed.success || !board) throw new ConfigInvalid(c.problems);
-  return { ...parsed.data, board, sharedCv: board.cv, personalDetails: board.personalDetails };
+  return { ...parsed.data, board, sharedCv: board.cv, personalDetails: board.personalDetails, notices: warnings };
 }
 
 /** Reads only the System board's Settings card, with the same problems as `readUserConfig`. */
 export async function readSettings(api: Pick<BotApi, 'lists' | 'cards'>, boards: UserBoards): Promise<Settings> {
+  const singleBoard = isSingleBoard(boards);
   const [lists, cards] = await Promise.all([api.lists(boards.system, 'open'), api.cards(boards.system, { filter: 'open' })]);
   const c = new Collector();
   const raw: Record<string, unknown> = {};
-  readSettingsCard(c, raw, systemColumn(lists, cards));
+  readSettingsCard(c, raw, systemColumn(lists, cards, singleBoard));
   const parsed = SettingsSchema.safeParse(raw['settings']);
-  if (!parsed.success) for (const issue of parsed.error.issues) c.issue(['settings', ...issue.path], issue.message);
+  if (!parsed.success) for (const issue of parsed.error.issues) c.issue(['settings', ...issue.path], issue);
   if (c.problems.length || !parsed.success) throw new ConfigInvalid(c.problems);
   return parsed.data;
 }
