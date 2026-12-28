@@ -5,6 +5,7 @@ import { FakeTrello } from '../support/fake-trello.ts';
 import { seedLayout } from '../support/seed-layout.ts';
 import { readProfilesBoard } from '../../src/trello/profiles-board.ts';
 import { SAMPLE_PROFILES, starterProfiles } from '../../tools/sample/profiles.ts';
+import { LAYOUT } from '../../tools/sample/layout.ts';
 import { DEAL_BREAKERS, NICE_TO_HAVE, PROFILE, ABOUT_ME, LISTS, templateOf, specOf } from '../../src/config/cards.ts';
 import type { TList, TCard } from '../../src/trello/api.ts';
 import type { BoardLayout } from '../../tools/sample/layout.ts';
@@ -509,8 +510,11 @@ test('Active card garbage text is a problem', async () => {
 });
 
 test('Feedback card is never reported as missing or unexpected', async () => {
-  // The Feedback card is gone since #113; it must not appear in problems or warnings.
-  const { lists, cards } = await setup();
+  // The Feedback card is gone since #113; it must not appear in problems or warnings even when present.
+  // Use LAYOUT.profiles which already has a Feedback card in the "Content editor" list.
+  const { lists, cards } = await setup(LAYOUT.profiles);
+  // Confirm the Feedback card was seeded.
+  assert.ok(cards.some(c => c.name === 'Feedback'), 'test setup: no Feedback card found');
   const { problems, warnings } = readProfilesBoard(lists, cards);
   const all = [...problems.map(p => p.message), ...warnings];
   assert.ok(!all.some(m => /feedback/i.test(m)), `unexpected Feedback mention: ${all.join(', ')}`);

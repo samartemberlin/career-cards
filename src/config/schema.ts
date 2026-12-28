@@ -155,33 +155,44 @@ function extractFenceBody(desc: string): string | null {
 
 /** Extracts YAML-like lines from a description when no code fence is present.
  *  Keeps: top-level `known-key: ...` lines, their indented continuations, `- item` list lines, `# comments`.
+ *  A list/indented line after a blank line is kept only when the last key had no inline value
+ *  (e.g. `allowed_members:` with the list on the next line(s)), so prose bullets after a blank do not leak in.
  *  Skips prose lines. Returns null when nothing usable is found. */
 function extractLineFallback(desc: string): string | null {
   const lines = desc.split(/\r?\n/);
   const kept: string[] = [];
   let inKnownBlock = false;
+  let keyHasInlineValue = false;
+  let afterBlank = false;
 
   for (const line of lines) {
     if (/^[ \t]*#/.test(line)) {
-      // YAML comment: always keep
       kept.push(line);
       continue;
     }
     // Indented or list continuation
     if (/^[ \t]/.test(line) || /^-[ \t]/.test(line)) {
-      if (inKnownBlock) { kept.push(line); continue; }
-      // indented line outside known block → prose, skip
+      if (inKnownBlock && (!afterBlank || !keyHasInlineValue)) {
+        kept.push(line);
+        afterBlank = false;
+      } else {
+        // Continuation after blank on an inline-value key → end block, drop line
+        inKnownBlock = false;
+      }
       continue;
     }
     // Blank line: keep (valid YAML structure), do not reset continuation
-    if (line.trim() === '') { kept.push(line); continue; }
+    if (line.trim() === '') { kept.push(line); afterBlank = true; continue; }
     // Top-level key: value line
     if (KNOWN_KEY_RE.test(line)) {
+      const m = KNOWN_KEY_RE.exec(line)!;
+      keyHasInlineValue = line.slice(m[0].length).trim().length > 0;
       kept.push(line);
       inKnownBlock = true;
+      afterBlank = false;
     } else {
       inKnownBlock = false;
-      // prose line, skip
+      afterBlank = false;
     }
   }
 
