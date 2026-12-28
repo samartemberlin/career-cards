@@ -116,6 +116,57 @@ describe('planOnboarding', () => {
     assert.equal(p.actions.filter((a) => a.kind === 'createCard').length, cards);
   });
 
+  const jobsBoard = (name = 'career-cards · Jobs'): ObservedBoard => ({
+    exists: true, id: 'jobs-id', name, permissionLevel: 'private', closed: false, members: ['usera', 'samplebot'],
+    lists: threeBoard('usera').jobs.lists.map((l) => ({ name: l.name, cards: l.cards.map((c) => c.name) })),
+  });
+
+  const singleBoardObserved = (settingsLists: { name: string; cards: string[] }[]): Observed => ({
+    bot: 'samplebot', owner: 'usera', singleBoard: true,
+    boards: {
+      jobs: jobsBoard(),
+      profiles: { exists: true, id: 'settings-id', name: 'career-cards · Settings', permissionLevel: 'private', closed: false, members: ['usera', 'samplebot'], lists: settingsLists },
+      system: { exists: false },
+    },
+    allowedMembers: ['usera'], personalDetails: 3, config: { problems: [] },
+  });
+
+  it('single-board re-onboarding: live layout (bare shared, legacy 👤 profile) creates no lists or cards', () => {
+    // The board was set up before this change: bare shared lists, legacy "👤 My profile".
+    const p = planOnboarding({
+      observed: singleBoardObserved([
+        { name: 'Deal-breakers', cards: ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words'] },
+        { name: 'Nice to have', cards: ['Company size', 'Industries I like', 'What matters to me'] },
+        { name: '\u{1F464} My profile', cards: ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip"] },
+        { name: 'About me', cards: ['CV', 'Personal details'] },
+        { name: '\u2699\uFE0F System', cards: ['Settings', 'Sources', 'Schedule'] },
+        { name: '\u2699\uFE0F Runs', cards: [] },
+      ]),
+      owner: 'usera',
+    });
+    assert.deepEqual(p.refuse, []);
+    assert.deepEqual(p.actions.filter((a) => a.kind === 'createList'), [], 'no new lists on existing board');
+    assert.deepEqual(p.actions.filter((a) => a.kind === 'createCard'), [], 'no new cards on existing board');
+  });
+
+  it('single-board re-onboarding: canonical layout (👤-prefixed shared, 👤 Profile:) creates no lists or cards', () => {
+    // The board was migrated to the new canonical names.
+    const p = planOnboarding({
+      observed: singleBoardObserved([
+        { name: '\u{1F464} Deal-breakers', cards: ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words'] },
+        { name: '\u{1F464} Nice to have', cards: ['Company size', 'Industries I like', 'What matters to me'] },
+        { name: '\u{1F464} Profile: My profile', cards: ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip"] },
+        { name: '\u{1F464} About me', cards: ['CV', 'Personal details'] },
+        { name: '\u2699\uFE0F System', cards: ['Settings', 'Sources', 'Schedule'] },
+        { name: '\u2699\uFE0F Runs', cards: [] },
+      ]),
+      owner: 'usera',
+    });
+    assert.deepEqual(p.refuse, []);
+    assert.deepEqual(p.actions.filter((a) => a.kind === 'createList'), [], 'no new lists on existing board');
+    assert.deepEqual(p.actions.filter((a) => a.kind === 'createCard'), [], 'no new cards on existing board');
+  });
+
   it('the board owner is not added as a member of the board it creates', () => {
     const p = planOnboarding({ observed: nothing, owner: 'usera' });
     assert.ok(!p.actions.some((a) => a.kind === 'addMember' && a.username === 'usera'));

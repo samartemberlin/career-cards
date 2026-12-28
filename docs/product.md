@@ -61,7 +61,7 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 **Onboarding**
 1. Create a private repo from `samartemberlin/career-cards-template` and configure it ([template/README.md](../template/README.md)).
 2. Run `tools/onboard.ts --relay <relay> --repo <owner>/<repo>`: two private boards (Jobs, Settings), bot added, relay webhook registered; it prints `JOBS_BOARD_ID` and `PROFILES_BOARD_ID` to set as repo variables.
-3. Fill the Settings card in ⚙️ System; answer the profile cards (Deal-breakers, Nice to have, 👤 profile lists, About me); comment `/bot help` on any card.
+3. Fill the Settings card in ⚙️ System; answer the profile cards (`👤 Deal-breakers`, `👤 Nice to have`, `👤 Profile: …` lists, `👤 About me`); comment `/bot help` on any card.
 
 **Migration from samjobs** (per user, samjobs keeps running until cutover)
 1. Test user with made-up profile on test boards: three clean nightly runs.

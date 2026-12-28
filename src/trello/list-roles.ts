@@ -5,6 +5,7 @@ import { LISTS } from '../config/cards.ts';
 
 /** The set of shared-list names (Deal-breakers, Nice to have, About me). */
 export const SHARED_LIST_NAMES = new Set<string>(Object.values(LISTS));
+const SHARED_LIST_NAMES_LOWER = new Set<string>(Object.values(LISTS).map((n) => n.toLowerCase()));
 
 /** U+1F464 — BUST IN SILHOUETTE */
 export const PROFILE_EMOJI = '\u{1F464}';
@@ -21,9 +22,9 @@ export function stripProfileEmoji(name: string): string {
 }
 
 /** True when the list name is a shared fixed column (Deal-breakers, Nice to have, About me).
- *  Accepts an optional leading 👤 prefix: "👤 Deal-breakers" and "Deal-breakers" both match. */
+ *  Accepts an optional leading 👤 prefix and is case-insensitive (like the rest of the reader). */
 export function isSharedListName(name: string): boolean {
-  return SHARED_LIST_NAMES.has(stripProfileEmoji(name));
+  return SHARED_LIST_NAMES_LOWER.has(stripProfileEmoji(name).toLowerCase());
 }
 
 /** True when the list name starts with 👤 (the profile-list marker). */

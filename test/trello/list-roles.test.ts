@@ -97,6 +97,13 @@ test('isSharedListName: true for 👤-prefixed shared list names (new canonical)
   assert.ok(isSharedListName(`\u{1F464}\uFE0F ${LISTS.dealBreakers}`)); // with U+FE0F
 });
 
+test('isSharedListName: case-insensitive (like the rest of the reader)', () => {
+  assert.ok(isSharedListName('deal-breakers'));
+  assert.ok(isSharedListName('DEAL-BREAKERS'));
+  assert.ok(isSharedListName('👤 nice to have'));
+  assert.ok(isSharedListName('👤 NICE TO HAVE'));
+});
+
 test('isSharedListName: false for other names', () => {
   assert.ok(!isSharedListName('👤 My profile'));
   assert.ok(!isSharedListName('👤 Profile: My profile'));

@@ -178,6 +178,10 @@ export function readProfilesBoard(
       if (isProfileListName(rawName)) {
         // 👤-prefixed: canonical "👤 Profile: <name>" or legacy "👤 <name>"
         const displayName = stripProfilePrefix(rawName);
+        if (displayName === '') {
+          problems.push({ message: `list "${rawName.trim()}" has no profile name after the "👤 Profile:" prefix`, where: 'Settings board' });
+          continue;
+        }
         const displayKey = norm(displayName);
         if (profileColMap.has(displayKey)) {
           if (!dupeKeys.has(displayKey)) {
@@ -200,7 +204,7 @@ export function readProfilesBoard(
         warnings.push(`list "${rawName.trim()}" looks like a profile; start its name with "👤 Profile: " to use it`);
       }
     } else {
-      if (FIXED.has(key)) continue;
+      if (isSharedListName(rawName)) continue; // bare or 👤-prefixed shared list names
       const displayName = stripProfilePrefix(rawName);
       const displayKey = norm(displayName);
       if (profileColMap.has(displayKey)) {

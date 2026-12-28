@@ -6,8 +6,8 @@ fix your Settings, and re-apply it.
 
 ## Your boards
 
-**Settings** has one list per profile (one kind of job you're looking for), named `👤 Profile: My profile` (the
-`👤 Profile: ` prefix is required), with fixed cards you answer in your own words: where you work, roles you'd take,
+**Settings** has one list per profile (one kind of job you're looking for), named `👤 Profile: My profile`,
+with fixed cards you answer in your own words: where you work, roles you'd take,
 words to avoid, your dream job, and so on. Notes in brackets are fine: `Avoid: Werkstudent (unless it's a paid
 internship for fresh graduates)`. The shared lists — `👤 Deal-breakers`, `👤 Nice to have`, `👤 About me` — hold
 cards used by every profile. Its **⚙️ System** list holds the Settings and Sources cards; its **⚙️ Runs** list shows
