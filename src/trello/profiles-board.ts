@@ -2,7 +2,7 @@ import type { TList, TCard } from './api.ts';
 import { DEAL_BREAKERS, NICE_TO_HAVE, PROFILE, ABOUT_ME, LISTS, answerOf } from '../config/cards.ts';
 import type { CardKey, CardSpec } from '../config/cards.ts';
 import type { CardRef, ConfigProblem } from './config.ts';
-import { isProfileListName, isSystemListName, isRunsListName, stripProfilePrefix } from './list-roles.ts';
+import { isProfileListName, isSharedListName, isCanonicalProfileListName, isSystemListName, isRunsListName, stripProfilePrefix, stripProfileEmoji } from './list-roles.ts';
 
 export type BoardCard = { key: CardKey; name: string; text: string; ref: CardRef };
 export type ProfileCards = { name: string; active: boolean; cards: BoardCard[] };
@@ -84,7 +84,8 @@ function readFixedList(
   problems: ConfigProblem[],
   boardLabel = 'Profiles board',
 ): BoardCard[] {
-  const col = all.find((x) => norm(x.list.name) === norm(listName));
+  // Match bare name or the new canonical 👤-prefixed form (e.g. "About me" or "👤 About me").
+  const col = all.find((x) => norm(stripProfileEmoji(x.list.name)) === norm(listName));
   if (!col) {
     problems.push({ message: `no "${listName}" column`, where: boardLabel });
     return [];
@@ -149,9 +150,12 @@ export function readProfilesBoard(
   const FIXED = new Set([norm(LISTS.dealBreakers), norm(LISTS.niceToHave), norm(LISTS.aboutMe), 'originals']);
 
   // Check for duplicate fixed/shared list names before they are silently resolved by all.find().
+  // In single-board mode also count 👤-prefixed forms as the same shared list.
   const FIXED_NAMES = [LISTS.dealBreakers, LISTS.niceToHave, LISTS.aboutMe];
   for (const name of FIXED_NAMES) {
-    const matches = all.filter((c) => norm(c.list.name) === norm(name));
+    const matches = singleBoard
+      ? all.filter((c) => isSharedListName(c.list.name) && norm(stripProfileEmoji(c.list.name)) === norm(name))
+      : all.filter((c) => norm(c.list.name) === norm(name));
     if (matches.length > 1) {
       problems.push({ message: `two open columns named "${name}", rename or archive one`, where: singleBoard ? 'Settings board' : 'Profiles board' });
     }
@@ -170,7 +174,9 @@ export function readProfilesBoard(
 
     if (singleBoard) {
       if (isSystemListName(rawName) || isRunsListName(rawName)) continue;
+      if (isSharedListName(rawName)) continue; // bare or 👤-prefixed shared lists (Deal-breakers, Nice to have, About me)
       if (isProfileListName(rawName)) {
+        // 👤-prefixed: canonical "👤 Profile: <name>" or legacy "👤 <name>"
         const displayName = stripProfilePrefix(rawName);
         const displayKey = norm(displayName);
         if (profileColMap.has(displayKey)) {
@@ -178,18 +184,20 @@ export function readProfilesBoard(
             problems.push({ message: `two open columns with the same profile name "${displayName}", rename or archive one`, where: 'Settings board' });
             dupeKeys.add(displayKey);
           }
-        } else if (FIXED.has(displayKey)) {
-          warnings.push(`list "${rawName.trim()}" has a 👤 prefix but "${displayName}" is a shared list (Deal-breakers, Nice to have, About me); remove the 👤 prefix`);
         } else {
+          if (!isCanonicalProfileListName(rawName)) {
+            // Legacy "👤 <name>" form — still used but should be renamed
+            warnings.push(`rename list "${displayName}" to "👤 Profile: ${displayName}"`);
+          }
           profileColMap.set(displayKey, { ...col, displayName });
         }
         continue;
       }
-      if (FIXED.has(key)) continue;
+      if (FIXED.has(key)) continue; // bare shared list names (backward compat)
       // Other lists on the Settings board are ignored; warn if they look like profiles.
       const hasProfileCard = col.cards.some((c) => PROFILE_SPEC_NAMES.has(norm(c.name)));
       if (hasProfileCard) {
-        warnings.push(`list "${rawName.trim()}" looks like a profile; start its name with 👤 to use it`);
+        warnings.push(`list "${rawName.trim()}" looks like a profile; start its name with "👤 Profile: " to use it`);
       }
     } else {
       if (FIXED.has(key)) continue;
@@ -224,7 +232,7 @@ export function readProfilesBoard(
   // About me: CV and Personal details.
   let cv = '';
   let personalDetails: string[] = [];
-  const aboutMeCol = all.find((x) => norm(x.list.name) === norm(LISTS.aboutMe));
+  const aboutMeCol = all.find((x) => norm(stripProfileEmoji(x.list.name)) === norm(LISTS.aboutMe));
 
   if (!aboutMeCol) {
     problems.push({ message: `no "${LISTS.aboutMe}" column`, where: boardLabel });

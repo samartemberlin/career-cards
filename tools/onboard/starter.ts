@@ -2,8 +2,7 @@ import type { BoardLayout, CardSpec, ListSpec } from '../sample/layout.ts';
 import { sourcesCardDesc } from '../sample/layout.ts';
 import { starterProfiles } from '../sample/profiles.ts';
 import { JOB_LISTS } from '../../src/trello/cards.ts';
-import { LISTS } from '../../src/config/cards.ts';
-import { SYSTEM_LIST_SINGLE, RUNS_LIST_SINGLE } from '../../src/trello/list-roles.ts';
+import { SYSTEM_LIST_SINGLE, RUNS_LIST_SINGLE, SHARED_LIST_NAMES } from '../../src/trello/list-roles.ts';
 
 const yaml = (body: string, note: string): string => `${note}\n\n\`\`\`yaml\n${body}\`\`\``;
 
@@ -32,16 +31,15 @@ function systemLists(allowed: string[]): ListSpec[] {
   ];
 }
 
-/** Shared list names that keep their exact names on the Settings board (no prefix needed). */
-const SHARED_LISTS = new Set<string>([LISTS.dealBreakers, LISTS.niceToHave, LISTS.aboutMe]);
-
-/** Prefixes user profile column names with 👤 (the profile-list marker for single-board mode).
- *  Shared lists (Deal-breakers, Nice to have, About me) keep their exact names. */
+/** Adds emoji prefixes to all profile columns for the unified Settings board:
+ *  shared lists (Deal-breakers, Nice to have, About me) get "👤 "; profile lists get "👤 Profile: ". */
 function prefixProfileCols(layout: BoardLayout): BoardLayout {
   return {
     ...layout,
     lists: layout.lists.map((l) =>
-      SHARED_LISTS.has(l.name.trim()) ? l : { ...l, name: `\u{1F464} ${l.name}` },
+      SHARED_LIST_NAMES.has(l.name.trim())
+        ? { ...l, name: `\u{1F464} ${l.name}` }
+        : { ...l, name: `\u{1F464} Profile: ${l.name}` },
     ),
   };
 }

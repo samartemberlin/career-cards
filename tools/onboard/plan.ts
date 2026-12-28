@@ -7,7 +7,7 @@ import { ConfigInvalid, readSettings, readUserConfig } from '../../src/trello/co
 import type { ConfigProblem } from '../../src/trello/config.ts';
 import type { BoardLayout, CardSpec } from '../sample/layout.ts';
 import { starterLayout } from './starter.ts';
-import { isSystemListName, isRunsListName } from '../../src/trello/list-roles.ts';
+import { isSystemListName, isRunsListName, stripProfileEmoji, stripProfilePrefix } from '../../src/trello/list-roles.ts';
 
 export type Role = 'jobs' | 'profiles' | 'system';
 /** system is optional: absent → single-board mode (Settings board = profiles + system). */
@@ -67,9 +67,15 @@ export function planOnboarding(o: { observed: Observed; owner: string; url?: str
   const isSystemList = (name: string): boolean => isSystemListName(name) || isRunsListName(name);
 
   // In three-board mode, split settings lists into profile-only and system-only layouts.
+  // Three-board deployments use bare list names (no emoji prefix), so strip them.
   const profilesLayout: BoardLayout = singleBoard
     ? starter.settings
-    : { labels: [], lists: starter.settings.lists.filter((l) => !isSystemList(l.name)) };
+    : {
+      labels: [],
+      lists: starter.settings.lists
+        .filter((l) => !isSystemList(l.name))
+        .map((l) => ({ ...l, name: l.name.startsWith('\u{1F464}') ? stripProfilePrefix(l.name) : l.name })),
+    };
   const systemLayout: BoardLayout = { labels: [], lists: starter.settings.lists.filter((l) => isSystemList(l.name)) };
 
   const layoutFor = (role: Role): BoardLayout =>
@@ -222,7 +228,7 @@ export async function readBoards(owner: BoardReader, bot: BoardReader, ids: Part
   };
 
   const spec = specOf('details');
-  const aboutMe = read.profiles.lists.find((l) => norm(l.name) === norm(LISTS.aboutMe));
+  const aboutMe = read.profiles.lists.find((l) => norm(stripProfileEmoji(l.name)) === norm(LISTS.aboutMe));
   const details = read.profiles.cards.find((c) => !c.closed && c.idList === aboutMe?.id && norm(c.name) === norm(spec.name));
   if (details) observed.personalDetails = answerOf(spec, details.desc).split('\n').filter((l) => l.trim()).length;
 
