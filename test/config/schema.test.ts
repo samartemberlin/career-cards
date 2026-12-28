@@ -12,6 +12,24 @@ test('settings defaults', () => {
   assert.deepEqual(s.allowed_members, []);
   assert.deepEqual(s.caps, { model_per_day: 30, model_per_card_per_day: 8, research_per_day: 10, static_per_day: 100 });
   assert.equal(s.min_score, 4);
+  assert.equal(s.run_minutes, 55);
+  assert.equal(s.linkedin_descriptions, 40);
+});
+
+test('settings: run_minutes default 55; rejects 9 and 86', () => {
+  assert.equal(SettingsSchema.parse({ ...settingsIn, run_minutes: 10 }).run_minutes, 10);
+  assert.equal(SettingsSchema.parse({ ...settingsIn, run_minutes: 85 }).run_minutes, 85);
+  for (const bad of [9, 86]) {
+    assert.equal(SettingsSchema.safeParse({ ...settingsIn, run_minutes: bad }).success, false, `run_minutes ${bad} should be rejected`);
+  }
+});
+
+test('settings: linkedin_descriptions default 40; rejects -1 and 501', () => {
+  assert.equal(SettingsSchema.parse({ ...settingsIn, linkedin_descriptions: 0 }).linkedin_descriptions, 0);
+  assert.equal(SettingsSchema.parse({ ...settingsIn, linkedin_descriptions: 500 }).linkedin_descriptions, 500);
+  for (const bad of [-1, 501]) {
+    assert.equal(SettingsSchema.safeParse({ ...settingsIn, linkedin_descriptions: bad }).success, false, `linkedin_descriptions ${bad} should be rejected`);
+  }
 });
 
 test('settings: bot_keyword defaults to /bot; an invalid one falls back to it', () => {

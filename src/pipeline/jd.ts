@@ -70,6 +70,8 @@ export type FetchJdOpts = {
   env?: ParentEnv;
   /** Epoch ms: no request runs past it. */
   deadline?: number;
+  /** Per-run cap for LinkedIn description fetches; passed as `cap` to fetchLinkedinJd. */
+  linkedinCap?: number;
   /** For links from comments: only `fetchImpl` runs. career-ops' fetch-jd child has no public-address guard, and the
    *  LinkedIn guest API gives no title. */
   pageOnly?: boolean;
@@ -85,9 +87,11 @@ export async function fetchJd(
     careerOpsDir = DEFAULT_CAREER_OPS_DIR,
     env = process.env,
     deadline = Infinity,
+    linkedinCap,
     pageOnly = false,
     // LinkedIn guest endpoint, paced and capped; injectable for tests.
-    linkedinFetch = (id: string, o: { deadline?: number }): Promise<string | null> => fetchLinkedinJd(id, o),
+    linkedinFetch = (id: string, o: { deadline?: number }): Promise<string | null> =>
+      fetchLinkedinJd(id, { ...o, ...(linkedinCap !== undefined ? { cap: linkedinCap } : {}) }),
   } = opts;
   const timeout = (ms: number): number => Math.max(1, Math.min(ms, deadline - Date.now()));
 

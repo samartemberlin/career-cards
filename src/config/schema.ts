@@ -23,6 +23,9 @@ export const SettingsSchema = z.object({
   models: z.record(z.string(), z.string()).optional(),
   scoring_cap: z.number().int().positive().default(150),
   min_score: z.number().int().min(0).max(10).default(4),
+  // timeout-minutes: 90 in the reusable run workflow; ≥5 min margin required
+  run_minutes: z.number().int().min(10).max(85).default(55),
+  linkedin_descriptions: z.number().int().min(0).max(500).default(40),
   labels: z.array(z.object({ name: z.string().min(1), color: z.string().min(1) }).strict()).optional(),
   linkedin: z.boolean().default(false),
   allowed_members: z.array(z.string().min(1)).default([]),

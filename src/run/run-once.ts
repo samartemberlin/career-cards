@@ -83,7 +83,6 @@ export type RunOutcome = {
 };
 
 const DEFAULT_TZ = 'Europe/Berlin';
-const DEFAULT_BUDGET_MS = 55 * 60_000;
 const SCORING_MARGIN_MS = 5 * 60_000;
 export const ARCHIVE_MARGIN_MS = 60_000;
 /** Buffer between the refresh deadline and archiving's start, ensuring a worst-case check
@@ -177,7 +176,6 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
   const start = deps.now();
   // scoreAll and archiveRunCards compare their deadlines with Date.now(), so the budget runs on the real clock.
   const t0 = Date.now();
-  const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS;
   const runLog = createRunLog({ sink: deps.sink, secrets: secretsFromEnv(deps.env) });
   const log = (s: string): void => runLog.log(s);
   const stats = emptyStats();
@@ -264,6 +262,8 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
       throw new RunStop('config error');
     }
     const { settings } = cfg;
+    // opts.budgetMs (from RUN_BUDGET_MIN env) wins; otherwise Settings' run_minutes drives the budget.
+    const budgetMs = opts.budgetMs ?? settings.run_minutes * 60_000;
 
     const me = await api.me();
     const privacy = await checkBoardsPrivate(
@@ -323,7 +323,7 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
         ...(deps.call ? { call: deps.call } : {}), preferences: rules.preferences,
         tracedFilter: rules.tracedFilter,
       },
-      { cap, deadline, today: isoDateIn(start, tz), dryRun: opts.dryRun, minScore: settings.min_score },
+      { cap, deadline, today: isoDateIn(start, tz), dryRun: opts.dryRun, minScore: settings.min_score, maxLinkedinJd: settings.linkedin_descriptions },
       stats,
     );
 

@@ -161,6 +161,38 @@ describe('processJobs', () => {
     assert.equal(stats.jd.fetched, 3);
   });
 
+  it('linkedin_descriptions=120 lets 120 LinkedIn JDs be fetched; deferredBy.linkedin_cap counts the rest', async () => {
+    const liJobs = Array.from({ length: 150 }, (_, i) => job(i, { key: `linkedin:${1000000 + i}` }));
+    const otherJobs = Array.from({ length: 10 }, (_, i) => job(150 + i));
+    const { fetched, stats } = await run([...liJobs, ...otherJobs], { opts: { maxLinkedinJd: 120, cap: 200 } });
+    assert.equal(fetched.filter((k) => k.startsWith('linkedin:')).length, 120);
+    assert.equal(stats.deferredBy.linkedin_cap, 30);
+    assert.equal(stats.jd.deferred, 30);
+  });
+
+  it('scoring cap: LinkedIn jobs enter the batch first; non-LinkedIn deferred by scoring_cap', async () => {
+    const liJobs = [0, 1, 2].map((i) => job(i, { key: `linkedin:${1000000 + i}` }));
+    const otherJobs = [3, 4, 5].map((i) => job(i));
+    // non-LinkedIn first in input order; LinkedIn must still score first
+    const { result, stats } = await run([...otherJobs, ...liJobs], { opts: { cap: 3, maxLinkedinJd: 3 } });
+    assert.equal(stats.scored, 3);
+    assert.equal(stats.deferredBy.scoring_cap, 3);
+    assert.ok(result.every((r) => r.key.startsWith('linkedin:')), `only LinkedIn expected in result, got: ${result.map((r) => r.key).join(', ')}`);
+  });
+
+  it('deadline/quota cut: LinkedIn jobs scored first, non-LinkedIn are the ones left', async () => {
+    const liJobs = [0, 1, 2].map((i) => job(i, { key: `linkedin:${1000000 + i}` }));
+    const otherJobs = [3, 4, 5].map((i) => job(i));
+    // non-LinkedIn first in input; LinkedIn must score first so quota cuts non-LinkedIn
+    const { result, stats } = await run([...otherJobs, ...liJobs], {
+      score: (k) => (k.startsWith('linkedin:') ? 5 : 'quota'),
+      opts: { cap: 10, maxLinkedinJd: 3 },
+    });
+    assert.equal(result.length, 3);
+    assert.ok(result.every((r) => r.key.startsWith('linkedin:')), `only LinkedIn expected, got: ${result.map((r) => r.key).join(', ')}`);
+    assert.ok(!!stats.aborted);
+  });
+
   it('quota after 2 scores → 2 results, aborted set, left counted', async () => {
     // scoreAll runs 3 workers, so up to 3 jobs can hit the quota before the stop is seen.
     const { result, stats } = await run(jobs(8), { score: (k) => (['url:job0', 'url:job1'].includes(k) ? 6 : 'quota') });
