@@ -31,7 +31,8 @@ test('card names are unique', () => {
 
 test('specOf returns the matching spec', () => {
   assert.equal(specOf('where').name, 'Where & how I work');
-  assert.equal(specOf('active').required, true);
+  // Amendment 3: Active card is optional (missing = active); required is no longer set.
+  assert.ok(!specOf('active').required);
   assert.equal(specOf('examples').required, false);
 });
 

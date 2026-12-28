@@ -231,7 +231,7 @@ test('config error: ❌ with one comment on the bad card, nothing scanned or wri
   assert.equal((await runCards(t))[0]!.name, `❌ ${COLUMN} · scheduled · config error`);
   const comments = t.fake.commentsOn(t.settingsCard);
   assert.equal(comments.length, 1);
-  assert.match(comments[0]!, new RegExp(`^career-cards: this card stopped the run of ${COLUMN}:\\n- no \`\`\`yaml block`));
+  assert.match(comments[0]!, new RegExp(`^career-cards: this card stopped the run of ${COLUMN}:\\n- no YAML block`));
   assert.equal(t.scans.length, 0);
   assert.ok(out.problems.some((p) => p.startsWith('System › Settings:')));
   const jobsLists = new Set((await t.user.lists(t.boards.jobs, 'all')).map((l) => l.id));

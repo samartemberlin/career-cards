@@ -31,7 +31,7 @@ export class FakeTrello {
   private _attachments = new Map<string, string[]>();         // cardId → names
   private _listChanges = new Map<string, ListChangeEntry[]>(); // cardId → list-move actions
   private _actionIndex = new Map<string, { cardId: string; boardId: string; entry: CommentEntry }>();
-  private _descChanges = new Map<string, { date: string; cardName: string }[]>(); // boardId → desc-change entries
+  private _descChanges = new Map<string, { date: string; cardName: string; listName?: string }[]>(); // boardId → desc-change entries
   private _now: Date = new Date('2026-01-01T00:00:00.000Z');
 
   // ── id / position generators ──────────────────────────────────────────────
@@ -557,7 +557,10 @@ export class FakeTrello {
         const limit = parseInt(u.searchParams.get('limit') ?? '50', 10);
         return ok(filtered.slice(0, limit).map((e) => ({
           date: e.date,
-          data: { card: { name: e.cardName } },
+          data: {
+            card: { name: e.cardName },
+            ...(e.listName !== undefined ? { list: { name: e.listName } } : {}),
+          },
         })));
       }
       if (u.searchParams.get('filter') !== 'commentCard') return notFound();
@@ -812,9 +815,9 @@ export class FakeTrello {
   }
 
   /** Record a description-change action on a board, so boardDescActions returns it. */
-  addDescChange(boardId: string, cardName: string, date: string): void {
+  addDescChange(boardId: string, cardName: string, date: string, listName?: string): void {
     const list = this._descChanges.get(boardId) ?? [];
-    list.push({ date, cardName });
+    list.push({ date, cardName, listName });
     this._descChanges.set(boardId, list);
   }
 

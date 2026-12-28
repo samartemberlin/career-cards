@@ -1,17 +1,22 @@
-// What the onboarding tool would do to a user's three boards. It creates what is missing and never edits.
+// What the onboarding tool would do to a user's boards. It creates what is missing and never edits.
+// New users: two boards (Jobs + Settings). Existing three-board users: backward compat preserved.
 import type { BotApi, TCard, TList } from '../../src/trello/api.ts';
 import { TrelloError } from '../../src/trello/client.ts';
 import { LISTS, answerOf, specOf } from '../../src/config/cards.ts';
 import { ConfigInvalid, readSettings, readUserConfig } from '../../src/trello/config.ts';
 import type { ConfigProblem } from '../../src/trello/config.ts';
-import type { CardSpec } from '../sample/layout.ts';
+import type { BoardLayout, CardSpec } from '../sample/layout.ts';
 import { starterLayout } from './starter.ts';
+import { isSystemListName, isRunsListName } from '../../src/trello/list-roles.ts';
 
 export type Role = 'jobs' | 'profiles' | 'system';
-export type BoardIds = { jobs: string; profiles: string; system: string };
+/** system is optional: absent → single-board mode (Settings board = profiles + system). */
+export type BoardIds = { jobs: string; profiles: string; system?: string };
 
-const ROLES: Role[] = ['jobs', 'profiles', 'system'];
-const TITLE: Record<Role, string> = { jobs: 'Jobs', profiles: 'Profiles', system: 'System' };
+const ALL_ROLES: Role[] = ['jobs', 'profiles', 'system'];
+const TITLE: Record<Role, string> = { jobs: 'Jobs', profiles: 'Settings', system: 'System' };
+/** Legacy board title for the profiles board (accepted in name checks for existing three-board users). */
+const PROFILES_TITLE_LEGACY = 'Profiles';
 
 export type ObservedList = { name: string; cards: string[] };
 /** `exists: false` with an `id` is an id that was given but that neither client could read. */
@@ -24,6 +29,8 @@ export type Observed = {
   /** The account that holds the owner client, which creates boards; the bot when no owner token is given. */
   owner: string;
   boards: Record<Role, ObservedBoard>;
+  /** True when no separate system board id was given (Settings board = profiles + system). */
+  singleBoard: boolean;
   /** From the Settings card; undefined when the card is missing or unreadable. */
   allowedMembers?: string[];
   /** Answer lines on About me › Personal details; undefined when the card is missing. */
@@ -53,17 +60,32 @@ export function planOnboarding(o: { observed: Observed; owner: string; url?: str
   const members = [o.owner, observed.bot];
   const allowed = new Set([...members, observed.owner].map(norm));
 
-  for (const role of ROLES) {
+  const { singleBoard } = observed;
+  // Roles to process: in single-board mode skip the system role (it lives on the profiles/settings board).
+  const roles: Role[] = singleBoard ? ['jobs', 'profiles'] : ALL_ROLES;
+
+  const isSystemList = (name: string): boolean => isSystemListName(name) || isRunsListName(name);
+
+  // In three-board mode, split settings lists into profile-only and system-only layouts.
+  const profilesLayout: BoardLayout = singleBoard
+    ? starter.settings
+    : { labels: [], lists: starter.settings.lists.filter((l) => !isSystemList(l.name)) };
+  const systemLayout: BoardLayout = { labels: [], lists: starter.settings.lists.filter((l) => isSystemList(l.name)) };
+
+  const layoutFor = (role: Role): BoardLayout =>
+    role === 'profiles' ? profilesLayout : role === 'jobs' ? starter.jobs : systemLayout;
+
+  for (const role of roles) {
     const b = observed.boards[role];
     const t = TITLE[role];
     if (!b.exists) {
-      if (b.id !== undefined) {
+      if ((b as { id?: string }).id !== undefined) {
         refuse.push(`${t}: the board id given cannot be read by the bot or the owner (wrong id, or no access)`);
         continue;
       }
       actions.push({ kind: 'createBoard', board: role, name: `${o.name ?? 'career-cards'} · ${t}` });
       for (const m of members) if (norm(m) !== norm(observed.owner)) actions.push({ kind: 'addMember', board: role, username: m });
-      for (const ls of starter[role].lists) {
+      for (const ls of layoutFor(role).lists) {
         actions.push({ kind: 'createList', board: role, list: ls.name });
         for (const card of ls.cards) actions.push({ kind: 'createCard', board: role, list: ls.name, card });
       }
@@ -75,20 +97,28 @@ export function planOnboarding(o: { observed: Observed; owner: string; url?: str
     if (b.closed) refuse.push(`${t}: closed`);
     for (const m of b.members) if (!allowed.has(norm(m))) refuse.push(`${t}: extra member ${m}`);
     // A board id from the wrong role (or someone else's board) is caught by its name.
-    if (!b.name.endsWith(` · ${t}`)) refuse.push(`${t}: the board is named "${b.name}", not "… · ${t}" (wrong id?)`);
+    // Profiles board accepts both "Settings" (new) and "Profiles" (legacy three-board).
+    const validNames = role === 'profiles'
+      ? [` · ${t}`, ` · ${PROFILES_TITLE_LEGACY}`]
+      : [` · ${t}`];
+    if (!validNames.some((suffix) => b.name.endsWith(suffix))) {
+      refuse.push(`${t}: the board is named "${b.name}", not "… · ${t}" (wrong id?)`);
+    }
     if (refuse.length > before) continue;
 
     const have = new Set(b.members.map(norm));
     for (const m of members) if (!have.has(norm(m))) actions.push({ kind: 'addMember', board: role, username: m });
 
-    // The config reader looks for System cards anywhere on the board, and for Profiles cards in their column.
-    const anywhere = new Set(b.lists.flatMap((l) => l.cards.map(norm)));
-    for (const ls of starter[role].lists) {
+    // Check that required lists and cards exist; create missing ones.
+    // For the system board in three-board mode: check cards anywhere on the board (old list names may differ).
+    const checkAnywhere = !singleBoard && role === 'system';
+    const anywhere = checkAnywhere ? new Set(b.lists.flatMap((l) => l.cards.map(norm))) : null;
+    for (const ls of layoutFor(role).lists) {
       const list = b.lists.find((l) => norm(l.name) === norm(ls.name));
-      if (!list) actions.push({ kind: 'createList', board: role, list: ls.name });
+      if (!list && !checkAnywhere) actions.push({ kind: 'createList', board: role, list: ls.name });
       const inList = new Set((list?.cards ?? []).map(norm));
       for (const card of ls.cards) {
-        const there = role === 'system' ? anywhere.has(norm(card.name)) : inList.has(norm(card.name));
+        const there = checkAnywhere ? anywhere!.has(norm(card.name)) : inList.has(norm(card.name));
         if (!there) actions.push({ kind: 'createCard', board: role, list: ls.name, card });
       }
     }
@@ -96,7 +126,9 @@ export function planOnboarding(o: { observed: Observed; owner: string; url?: str
 
   if (o.url !== undefined) {
     const callbackURL = `${o.url.replace(/\/+$/, '')}/trello`;
-    for (const role of ROLES) if (!refuse.some((r) => r.startsWith(`${TITLE[role]}:`))) actions.push({ kind: 'webhook', board: role, callbackURL });
+    // Only register webhooks on distinct boards (jobs + settings/profiles, deduped).
+    const webhookRoles = singleBoard ? (['jobs', 'profiles'] as Role[]) : ALL_ROLES;
+    for (const role of webhookRoles) if (!refuse.some((r) => r.startsWith(`${TITLE[role]}:`))) actions.push({ kind: 'webhook', board: role, callbackURL });
   }
 
   if (observed.allowedMembers && !observed.allowedMembers.some((m) => norm(m) === norm(o.owner))) {
@@ -174,14 +206,19 @@ export async function readBoards(owner: BoardReader, bot: BoardReader, ids: Part
   const readers = bot === owner ? [bot] : [bot, owner];
   const [botMe, ownerMe] = await Promise.all([bot.me(), owner.me()]);
   const read = {} as Record<Role, Read>;
-  for (const role of ROLES) {
+  for (const role of ALL_ROLES) {
     const id = ids[role];
     read[role] = id === undefined ? { board: { exists: false }, lists: [], cards: [] } : await readOne(id, readers);
   }
+  // In single-board mode, the system board is the same as the profiles board.
+  const isSingleBoard = ids.system === undefined;
+  const systemRead = isSingleBoard ? read.profiles : read.system;
+
   const observed: Observed = {
     bot: botMe.username,
     owner: ownerMe.username,
-    boards: { jobs: read.jobs.board, profiles: read.profiles.board, system: read.system.board },
+    boards: { jobs: read.jobs.board, profiles: read.profiles.board, system: systemRead.board },
+    singleBoard: isSingleBoard,
   };
 
   const spec = specOf('details');
@@ -190,11 +227,14 @@ export async function readBoards(owner: BoardReader, bot: BoardReader, ids: Part
   if (details) observed.personalDetails = answerOf(spec, details.desc).split('\n').filter((l) => l.trim()).length;
 
   const p = read.profiles.reader;
-  const s = read.system.reader;
-  if (s) {
-    const lists = (boardId: string, f: 'open' | 'all') => (boardId === ids.profiles && p ? p : s).lists(boardId, f);
-    const cards: BoardReader['cards'] = (boardId, o) => (boardId === ids.profiles && p ? p : s).cards(boardId, o);
-    const boards = { jobs: ids.jobs ?? '', profiles: ids.profiles ?? '', system: ids.system! };
+  const s = systemRead.reader;
+  if (p || s) {
+    const anyReader = p ?? s!;
+    const lists = (boardId: string, f: 'open' | 'all') => anyReader.lists(boardId, f);
+    const cards: BoardReader['cards'] = (boardId, o) => anyReader.cards(boardId, o);
+    // In single-board mode, system = profiles board id.
+    const systemId = ids.system ?? ids.profiles ?? '';
+    const boards = { jobs: ids.jobs ?? '', profiles: ids.profiles ?? '', system: systemId };
     try {
       observed.allowedMembers = (await readSettings({ lists, cards }, boards)).allowed_members;
       if (!p) observed.config = { problems: [] };

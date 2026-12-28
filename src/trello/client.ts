@@ -366,8 +366,15 @@ export function createTrelloClient(o: {
       query: { filter: 'updateCard:desc', since: o.since, limit: 50 },
       schema: z.array(z.object({
         date: z.string(),
-        data: z.object({ card: z.object({ name: z.string() }).passthrough() }).passthrough(),
-      }).passthrough()).transform((arr) => arr.map((a) => ({ card: a.data.card.name, at: a.date }))),
+        data: z.object({
+          card: z.object({ name: z.string() }).passthrough(),
+          list: z.object({ name: z.string() }).optional(),
+        }).passthrough(),
+      }).passthrough()).transform((arr) => arr.map((a) => ({
+        card: a.data.card.name,
+        at: a.date,
+        listName: a.data.list?.name,
+      }))),
     }),
 
     member: (idOrUsername) => call('GET', `/members/${idOrUsername}`, {

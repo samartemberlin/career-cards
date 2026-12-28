@@ -167,7 +167,7 @@ async function respond(d: DispatchDeps, a: CommentAction, signal: AbortSignal): 
     d.log(`reply ${a.id} on ${a.cardId}: ${r.cls}`);
   };
 
-  const problems = await checkBoardsPrivate(d.api, [d.boards.jobs, d.boards.profiles, d.boards.system], {
+  const problems = await checkBoardsPrivate(d.api, [...new Set([d.boards.jobs, d.boards.profiles, d.boards.system])], {
     allowedMembers: settings.allowed_members,
     botUsername: botName,
   });

@@ -165,7 +165,7 @@ export interface TrelloApi {
   /** GET /boards/{id}/actions?filter=commentCard&since=...&limit=1000 — newest first */
   boardComments(boardId: string, o: { since: string }): Promise<TComment[]>;
   /** GET /boards/{id}/actions?filter=updateCard:desc&since=...&limit=50 — newest first */
-  boardDescActions(boardId: string, o: { since: string }): Promise<Array<{ card: string; at: string }>>;
+  boardDescActions(boardId: string, o: { since: string }): Promise<Array<{ card: string; at: string; listName: string | undefined }>>;
   /** PUT /boards/{id}/members/{memberId}?type=normal — adds the member as a normal member */
   addBoardMember(boardId: string, memberId: string): Promise<void>;
   /** POST /webhooks — idModel, callbackURL, description in the JSON body.

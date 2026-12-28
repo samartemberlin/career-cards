@@ -9,7 +9,7 @@ export type Usage = { static: number; model: number; research: number; modelByCa
 
 export async function loadUsage(api: BotApi, boards: UserBoards, o: { botId: string; now: Date }): Promise<Usage> {
   const since = new Date(o.now.getTime() - 24 * 60 * 60 * 1000).toISOString();
-  const boardIds = [boards.jobs, boards.profiles, boards.system];
+  const boardIds = [...new Set([boards.jobs, boards.profiles, boards.system])];
 
   const allComments = (await Promise.all(boardIds.map((id) => api.boardComments(id, { since })))).flat();
 

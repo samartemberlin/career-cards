@@ -8,20 +8,24 @@ import { SampleGuardError } from '../sample/guard.ts';
 import { actionLine } from './plan.ts';
 import type { Action, BoardIds, OnboardPlan, Role } from './plan.ts';
 
-const ROLES: Role[] = ['jobs', 'profiles', 'system'];
-const TITLE: Record<Role, string> = { jobs: 'Jobs', profiles: 'Profiles', system: 'System' };
+const ALL_ROLES: Role[] = ['jobs', 'profiles', 'system'];
+const TITLE: Record<Role, string> = { jobs: 'Jobs', profiles: 'Settings', system: 'System' };
 // Also keeps a username from turning `/members/<username>` into another path.
 export const USERNAME = /^[a-z0-9_]{1,100}$/i;
 
 const norm = (s: string): string => s.trim().toLowerCase();
 
 function scopeOf(ids: Partial<BoardIds>): Scope {
-  return { boards: ROLES.flatMap((r) => (ids[r] ? [ids[r]] : [])), ...(ids.profiles ? { profilesBoard: ids.profiles } : {}) };
+  const boards = [...new Set(ALL_ROLES.flatMap((r) => (ids[r] ? [ids[r]] : [])))];
+  return { boards, ...(ids.profiles ? { profilesBoard: ids.profiles } : {}) };
 }
 
-/** Scoped to the given ids only; with all three it is exactly the run's own scope. */
+/** Scoped to the given ids only. In single-board mode (no system id), system = profiles for scope purposes. */
 export function scopedTo(raw: TrelloApi, ids: Partial<BoardIds>): BotApi {
-  if (ids.jobs && ids.profiles && ids.system) return scopeUserBoards(raw, { jobs: ids.jobs, profiles: ids.profiles, system: ids.system });
+  if (ids.jobs && ids.profiles) {
+    const system = ids.system ?? ids.profiles;
+    return scopeUserBoards(raw, { jobs: ids.jobs, profiles: ids.profiles, system });
+  }
   return scopeBotClient(raw, scopeOf(ids));
 }
 
@@ -178,10 +182,15 @@ export function maskHook(url: string): string {
 export async function ensureWebhooks(bot: TrelloApi, ids: BoardIds, callbackURL: string): Promise<{ board: string; result: 'created' | 'exists' | string }[]> {
   const api = scopeClient(bot, scopeOf(ids));
   const results: { board: string; result: string }[] = [];
-  for (const role of ROLES) {
+  // Deduplicate: in single-board mode system === profiles, so only register one webhook there.
+  const seen = new Set<string>();
+  for (const role of ALL_ROLES) {
+    const boardId = ids[role];
+    if (!boardId || seen.has(boardId)) continue;
+    seen.add(boardId);
     let result: string;
     try {
-      await api.createWebhook(ids[role], callbackURL, `career-cards ${role}`);
+      await api.createWebhook(boardId, callbackURL, `career-cards ${role}`);
       result = 'created';
     } catch (e) {
       if (stops(e)) throw e;
@@ -218,10 +227,10 @@ export async function replaceWebhooks(
   newCallbackURL: string,
   opts: { dryRun?: boolean; allowedBoards?: Set<string> } = {},
 ): Promise<ReplaceResult[]> {
-  const boardSet = new Set<string>(ROLES.map((r) => ids[r]));
+  const boardSet = new Set<string>(ALL_ROLES.flatMap((r) => (ids[r] ? [ids[r]] : [])));
   const all = await bot.tokenWebhooks();
   const toReplace = all.filter((w) => boardSet.has(w.idModel) && w.callbackURL !== newCallbackURL);
-  const boardForId = (idModel: string): Role => ROLES.find((r) => ids[r] === idModel)!;
+  const boardForId = (idModel: string): Role => ALL_ROLES.find((r) => ids[r] === idModel)!;
   const results: ReplaceResult[] = [];
   for (const w of toReplace) {
     const board = boardForId(w.idModel);

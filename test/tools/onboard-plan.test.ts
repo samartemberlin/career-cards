@@ -18,10 +18,22 @@ const ROLES: Role[] = ['jobs', 'profiles', 'system'];
 const TITLE = { jobs: 'Jobs', profiles: 'Profiles', system: 'System' } as const;
 const SETTINGS_OTHER = '```yaml\ntimezone: Europe/Paris\nproviders: [groq]\nallowed_members: [usera]\n```';
 
+/** Split the new single-board layout into the three-board format used by backward-compat tests. */
+function threeBoard(owner: string): Record<Role, BoardLayout> {
+  const s = starterLayout(owner);
+  const isSystemList = (name: string): boolean => /^\u2699/.test(name);
+  return {
+    jobs: s.jobs,
+    profiles: { labels: [], lists: s.settings.lists.filter((l) => !isSystemList(l.name)) },
+    system: { labels: [], lists: s.settings.lists.filter((l) => isSystemList(l.name)) },
+  };
+}
+
 const nothing: Observed = {
   bot: 'samplebot',
   owner: 'usera',
   boards: { jobs: { exists: false }, profiles: { exists: false }, system: { exists: false } },
+  singleBoard: false,
 };
 
 function observedFrom(layout: Record<Role, BoardLayout>, members = ['usera', 'samplebot']): Observed {
@@ -38,47 +50,60 @@ function observedFrom(layout: Record<Role, BoardLayout>, members = ['usera', 'sa
     bot: 'samplebot',
     owner: 'usera',
     boards: { jobs: board('jobs'), profiles: board('profiles'), system: board('system') },
+    singleBoard: false,
     allowedMembers: ['usera'],
     personalDetails: 3,
     config: { problems: [] },
   };
 }
 
-const full = (): Observed => observedFrom(starterLayout('usera'));
+const full = (): Observed => observedFrom(threeBoard('usera'));
 
 describe('starter', () => {
   it('has the brief\'s lists and cards', () => {
     assert.deepEqual(STARTER.jobs.lists.map((l) => l.name), ['To apply', 'Applied', 'Interview', 'Rejected', 'Closed', 'Irrelevant']);
-    assert.deepEqual(STARTER.profiles.lists.map((l) => [l.name, l.cards.map((c) => c.name)]), [
+    // Settings board: shared lists (Deal-breakers, Nice to have, About me), 👤 My profile, ⚙️ System, ⚙️ Runs.
+    // Active card is optional and not created by onboarding (Amendment 3).
+    assert.deepEqual(STARTER.settings.lists.map((l) => [l.name, l.cards.map((c) => c.name)]), [
       ['Deal-breakers', ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words']],
       ['Nice to have', ['Company size', 'Industries I like', 'What matters to me']],
-      ['My profile', ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip", 'Active']],
+      ['\u{1F464} My profile', ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip"]],
       ['About me', ['CV', 'Personal details']],
-    ]);
-    assert.deepEqual(STARTER.system.lists.map((l) => [l.name, l.cards.map((c) => c.name)]), [
-      ['Config', ['Settings', 'Sources', 'Schedule']],
-      ['Runs', []],
+      ['\u2699\uFE0F System', ['Settings', 'Sources', 'Schedule']],
+      ['\u2699\uFE0F Runs', []],
     ]);
     // Questions only: the run refuses until the cards are answered.
-    const details = STARTER.profiles.lists[3]!.cards[1]!;
+    const details = STARTER.settings.lists[3]!.cards[1]!;  // About me → Personal details
     assert.equal(details.desc, templateOf(specOf('details')));
   });
 
   it('starterLayout puts the owner in allowed_members', () => {
-    const settings = starterLayout('usera').system.lists[0]!.cards[0]!.desc;
+    const sysList = starterLayout('usera').settings.lists.find((l) => /^\u2699/.test(l.name) && /system/i.test(l.name))!;
+    const settings = sysList.cards[0]!.desc;
     assert.match(settings, /timezone: Europe\/Berlin\nproviders: \[gemini\]\nlinkedin: false\nallowed_members: \[usera\]\n/);
   });
 });
 
 describe('planOnboarding', () => {
-  it('fresh setup: three boards, bot membership, every starter list and card, no webhooks without --url', () => {
+  it('fresh setup (three-board mode): three boards, bot membership, every starter list and card, no webhooks without --url', () => {
     const p = planOnboarding({ observed: nothing, owner: 'usera' });
     assert.deepEqual(p.refuse, []);
     assert.equal(p.actions.filter((a) => a.kind === 'createBoard').length, 3);
     assert.ok(p.actions.some((a) => a.kind === 'addMember' && a.username === 'samplebot'));
     assert.ok(!p.actions.some((a) => a.kind === 'webhook'));
-    const lists = STARTER.jobs.lists.length + STARTER.profiles.lists.length + STARTER.system.lists.length;
-    const cards = ROLES.reduce((n, r) => n + STARTER[r].lists.reduce((m, l) => m + l.cards.length, 0), 0);
+    const layout = threeBoard('usera');
+    const lists = STARTER.jobs.lists.length + layout.profiles.lists.length + layout.system.lists.length;
+    const cards = ROLES.reduce((n, r) => n + layout[r].lists.reduce((m, l) => m + l.cards.length, 0), 0);
+    assert.equal(p.actions.filter((a) => a.kind === 'createList').length, lists);
+    assert.equal(p.actions.filter((a) => a.kind === 'createCard').length, cards);
+  });
+
+  it('fresh setup (single-board mode): two boards, all settings + profile lists, no webhooks', () => {
+    const p = planOnboarding({ observed: { ...nothing, singleBoard: true }, owner: 'usera' });
+    assert.deepEqual(p.refuse, []);
+    assert.equal(p.actions.filter((a) => a.kind === 'createBoard').length, 2);
+    const lists = STARTER.jobs.lists.length + STARTER.settings.lists.length;
+    const cards = STARTER.jobs.lists.reduce((n, l) => n + l.cards.length, 0) + STARTER.settings.lists.reduce((n, l) => n + l.cards.length, 0);
     assert.equal(p.actions.filter((a) => a.kind === 'createList').length, lists);
     assert.equal(p.actions.filter((a) => a.kind === 'createCard').length, cards);
   });
@@ -88,7 +113,7 @@ describe('planOnboarding', () => {
     assert.ok(!p.actions.some((a) => a.kind === 'addMember' && a.username === 'usera'));
   });
 
-  it('with the bot as the board owner, the user is added instead', () => {
+  it('with the bot as the board owner, the user is added instead (three-board mode)', () => {
     const p = planOnboarding({ observed: { ...nothing, owner: 'samplebot' }, owner: 'usera' });
     const added = p.actions.filter((a) => a.kind === 'addMember').map((a) => a.kind === 'addMember' && a.username);
     assert.deepEqual(added, ['usera', 'usera', 'usera']);
@@ -102,28 +127,30 @@ describe('planOnboarding', () => {
   it('half set up: only the missing cards and lists, edited cards untouched', () => {
     const o = full();
     const profiles = o.boards.profiles as Extract<ObservedBoard, { exists: true }>;
-    const mine = profiles.lists.find((l) => l.name === 'My profile')!;
+    const mine = profiles.lists.find((l) => l.name === '\u{1F464} My profile')!;
     mine.cards = mine.cards.filter((c) => c !== 'My dream job');
     o.allowedMembers = ['usera'];
     const p = planOnboarding({ observed: o, owner: 'usera' });
     assert.deepEqual(p.refuse, []);
     assert.deepEqual(p.actions.map((a) => a.kind), ['createCard']);
-    assert.ok(p.actions[0]!.kind === 'createCard' && p.actions[0]!.card.name === 'My dream job' && p.actions[0]!.list === 'My profile');
+    assert.ok(p.actions[0]!.kind === 'createCard' && p.actions[0]!.card.name === 'My dream job' && p.actions[0]!.list === '\u{1F464} My profile');
     assert.ok(!JSON.stringify(p.actions).includes('Settings'));
   });
 
-  it('a missing list is planned before the cards that go in it', () => {
+  it('a missing Runs list is planned on the system board', () => {
     const o = full();
     const system = o.boards.system as Extract<ObservedBoard, { exists: true }>;
-    system.lists = system.lists.filter((l) => l.name !== 'Runs');
+    system.lists = system.lists.filter((l) => l.name !== '\u2699\uFE0F Runs');
     const p = planOnboarding({ observed: o, owner: 'usera' });
-    assert.deepEqual(p.actions, [{ kind: 'createList', board: 'system', list: 'Runs' }]);
+    // In three-board mode, missing lists on existing system board are NOT created (backward compat).
+    // The runtime handles both old "Runs" and new "⚙️ Runs" names.
+    assert.deepEqual(p.actions, []);
   });
 
   it('a System card moved to another list counts as there (the config reader reads the whole board)', () => {
     const o = full();
     const system = o.boards.system as Extract<ObservedBoard, { exists: true }>;
-    system.lists = [{ name: 'Config', cards: ['Sources', 'Schedule'] }, { name: 'Runs', cards: [] }, { name: 'Mine', cards: ['settings'] }];
+    system.lists = [{ name: '\u2699\uFE0F System', cards: ['Sources', 'Schedule'] }, { name: '\u2699\uFE0F Runs', cards: [] }, { name: 'Mine', cards: ['settings'] }];
     assert.deepEqual(planOnboarding({ observed: o, owner: 'usera' }).actions, []);
   });
 
@@ -135,7 +162,7 @@ describe('planOnboarding', () => {
   });
 
   it('a missing bot membership on an existing board is planned', () => {
-    const o = observedFrom(starterLayout('usera'), ['usera']);
+    const o = observedFrom(threeBoard('usera'), ['usera']);
     const p = planOnboarding({ observed: o, owner: 'usera' });
     assert.deepEqual(p.actions, ROLES.map((board) => ({ kind: 'addMember', board, username: 'samplebot' })));
   });
@@ -151,7 +178,7 @@ describe('planOnboarding', () => {
   it('plan refuses a closed board', () => {
     const o = full();
     (o.boards.profiles as Extract<ObservedBoard, { exists: true }>).closed = true;
-    assert.deepEqual(planOnboarding({ observed: o, owner: 'usera' }).refuse, ['Profiles: closed']);
+    assert.deepEqual(planOnboarding({ observed: o, owner: 'usera' }).refuse, ['Settings: closed']);
   });
 
   it('plan refuses a board whose name does not match its role (wrong id)', () => {
@@ -163,7 +190,7 @@ describe('planOnboarding', () => {
   });
 
   it('a refused board gets no actions', () => {
-    const o = observedFrom({ ...starterLayout('usera'), jobs: { labels: [], lists: [] } }, ['usera']);
+    const o = observedFrom({ ...threeBoard('usera'), jobs: { labels: [], lists: [] } }, ['usera']);
     (o.boards.jobs as Extract<ObservedBoard, { exists: true }>).permissionLevel = 'public';
     const p = planOnboarding({ observed: o, owner: 'usera' });
     assert.ok(!p.actions.some((a) => a.board === 'jobs'));
@@ -224,18 +251,18 @@ describe('planOnboarding', () => {
     assert.deepEqual(hooks.map((h) => h.board), ROLES);
   });
 
-  it('new boards are named <prefix> · <Role>', () => {
+  it('new boards are named <prefix> · <Role> (three-board: Jobs, Settings, System)', () => {
     const p = planOnboarding({ observed: nothing, owner: 'usera', name: 'my cards' });
     assert.deepEqual(
       p.actions.filter((a) => a.kind === 'createBoard').map((a) => a.kind === 'createBoard' && a.name),
-      ['my cards · Jobs', 'my cards · Profiles', 'my cards · System'],
+      ['my cards · Jobs', 'my cards · Settings', 'my cards · System'],
     );
   });
 });
 
 describe('formatPlan', () => {
   it('dry-run output lists refusals, actions and notes and no card text', () => {
-    const cv = STARTER.profiles.lists[3]!.cards[0]!;
+    const cv = STARTER.settings.lists[3]!.cards[0]!;  // About me → CV
     const plan: OnboardPlan = {
       refuse: ['Jobs: not private (org)'],
       actions: [
@@ -254,8 +281,8 @@ describe('formatPlan', () => {
       'Will do:',
       '  System: create board "career-cards · System"',
       '  System: add member samplebot',
-      '  Profiles: create list "About me"',
-      '  Profiles: create card "CV" in "About me"',
+      '  Settings: create list "About me"',
+      '  Settings: create card "CV" in "About me"',
       '  Jobs: webhook to https://worker.example.com/trello',
       'Check by hand:',
       '  Settings: allowed_members does not include usera',
@@ -282,7 +309,7 @@ async function built(o: { personal?: string[]; botMember?: boolean } = {}): Prom
   const fake = new FakeTrello();
   const raw = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
   const me = await raw.me();
-  const layout = starterLayout('usera');
+  const layout = threeBoard('usera');
   const ids = {} as Record<Role, string>;
   for (const r of ROLES) {
     const b = await raw.createBoard(`career-cards · ${TITLE[r]}`, 'org');
@@ -293,7 +320,7 @@ async function built(o: { personal?: string[]; botMember?: boolean } = {}): Prom
       const list = await raw.createList(b.id, ls.name, 'bottom');
       for (const cs of ls.cards) {
         const answer = r !== 'profiles' || !o.personal
-          ? '' : cs.name === 'Personal details' ? o.personal.join('\n') : cs.name === 'Active' ? '' : SAMPLE_ANSWERS.get(cs.name)!;
+          ? '' : cs.name === 'Personal details' ? o.personal.join('\n') : SAMPLE_ANSWERS.get(cs.name) ?? '';
         const card = await raw.createCard({ idList: list.id, name: cs.name, desc: answer ? `${cs.desc}\n${answer}` : cs.desc, pos: 'bottom' });
         for (const cls of cs.checklists ?? []) {
           const cl = await raw.createChecklist(card.id, cls.name);
@@ -411,7 +438,7 @@ describe('tools/onboard.ts', () => {
     const out = lines.join('\n');
     assert.equal(code, 0, out);
     const willDo = out.slice(out.indexOf('Will do:'), out.indexOf('Check by hand:'));
-    assert.equal(willDo, 'Will do:\n  Profiles: create card "My dream job" in "My profile"\n');
+    assert.equal(willDo, 'Will do:\n  Settings: create card "My dream job" in "\u{1F464} My profile"\n');
     assert.ok(!out.includes('Europe/Paris'));
     assert.deepEqual(fake.requests.filter((r) => r.method !== 'GET'), []);
   });

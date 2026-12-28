@@ -2,6 +2,7 @@ import type { TList, TCard } from './api.ts';
 import { DEAL_BREAKERS, NICE_TO_HAVE, PROFILE, ABOUT_ME, LISTS, answerOf } from '../config/cards.ts';
 import type { CardKey, CardSpec } from '../config/cards.ts';
 import type { CardRef, ConfigProblem } from './config.ts';
+import { isProfileListName, isSystemListName, isRunsListName, stripProfilePrefix } from './list-roles.ts';
 
 export type BoardCard = { key: CardKey; name: string; text: string; ref: CardRef };
 export type ProfileCards = { name: string; active: boolean; cards: BoardCard[] };
@@ -81,10 +82,11 @@ function readFixedList(
   listName: string,
   specs: CardSpec[],
   problems: ConfigProblem[],
+  boardLabel = 'Profiles board',
 ): BoardCard[] {
   const col = all.find((x) => norm(x.list.name) === norm(listName));
   if (!col) {
-    problems.push({ message: `no "${listName}" column`, where: 'Profiles board' });
+    problems.push({ message: `no "${listName}" column`, where: boardLabel });
     return [];
   }
   const c: Col = { name: col.list.name.trim(), cards: col.cards };
@@ -94,13 +96,13 @@ function readFixedList(
   });
 }
 
-function readProfileCol(col: { list: TList; cards: TCard[] }, problems: ConfigProblem[]): ProfileCards {
-  const listName = col.list.name.trim();
+function readProfileCol(col: { list: TList; cards: TCard[] }, problems: ConfigProblem[], displayName?: string): ProfileCards {
+  const listName = displayName ?? col.list.name.trim();
   const c: Col = { name: listName, cards: col.cards };
 
   const activeSpec = PROFILE.find((s) => s.key === 'active')!;
   const activeCard = pickCard(c, activeSpec, problems);
-  let active = false;
+  let active = !activeCard;
 
   if (activeCard) {
     const text = answerOf(activeSpec, activeCard.desc).toLowerCase();
@@ -126,52 +128,97 @@ function readProfileCol(col: { list: TList; cards: TCard[] }, problems: ConfigPr
   return { name: listName, active, cards };
 }
 
-/** Collects every problem, like readUserConfig; the caller throws ConfigInvalid. */
+// Card names from all profile-card specs — used to detect ignored lists that look like profiles.
+const PROFILE_SPEC_NAMES = new Set<string>([
+  ...DEAL_BREAKERS, ...NICE_TO_HAVE, ...PROFILE, ...ABOUT_ME,
+].map((s) => norm(s.name)));
+
+/** Collects every problem, like readUserConfig; the caller throws ConfigInvalid.
+ *  Pass `singleBoard: true` on the unified Settings board: only 👤-prefixed lists are profile columns,
+ *  ⚙️ System/Runs lists are skipped, and other non-fixed lists emit a warning when they look like profiles. */
 export function readProfilesBoard(
   lists: TList[],
   cards: TCard[],
-): { board: ProfilesBoard | null; problems: ConfigProblem[] } {
+  opts: { singleBoard?: boolean } = {},
+): { board: ProfilesBoard | null; problems: ConfigProblem[]; warnings: string[] } {
+  const { singleBoard = false } = opts;
   const problems: ConfigProblem[] = [];
+  const warnings: string[] = [];
   const all = openCols(lists, cards);
 
   const FIXED = new Set([norm(LISTS.dealBreakers), norm(LISTS.niceToHave), norm(LISTS.aboutMe), 'originals']);
 
-  // Detect duplicate names among all non-Originals open lists.
-  const seenNames = new Map<string, string>();
-  const dupeKeys = new Set<string>();
-  for (const { list } of all) {
-    const key = norm(list.name);
-    if (key === 'originals') continue;
-    if (seenNames.has(key)) {
-      if (!dupeKeys.has(key)) {
-        problems.push({ message: `two open columns named "${seenNames.get(key)!}", rename or archive one`, where: 'Profiles board' });
-        dupeKeys.add(key);
-      }
-    } else {
-      seenNames.set(key, list.name.trim());
+  // Check for duplicate fixed/shared list names before they are silently resolved by all.find().
+  const FIXED_NAMES = [LISTS.dealBreakers, LISTS.niceToHave, LISTS.aboutMe];
+  for (const name of FIXED_NAMES) {
+    const matches = all.filter((c) => norm(c.list.name) === norm(name));
+    if (matches.length > 1) {
+      problems.push({ message: `two open columns named "${name}", rename or archive one`, where: singleBoard ? 'Settings board' : 'Profiles board' });
     }
   }
 
-  const dealBreakers = readFixedList(all, LISTS.dealBreakers, DEAL_BREAKERS, problems);
-  const niceToHave = readFixedList(all, LISTS.niceToHave, NICE_TO_HAVE, problems);
+  const boardLabel = singleBoard ? 'Settings board' : 'Profiles board';
 
-  // Collect profile lists: not fixed, not Originals; keep only the first occurrence of each name.
-  const profileColMap = new Map<string, { list: TList; cards: TCard[] }>();
+  // Profile column map: key is the stripped display name (lowercase) so duplicates are caught after prefix removal.
+  const profileColMap = new Map<string, { list: TList; cards: TCard[]; displayName: string }>();
+  const dupeKeys = new Set<string>();
+
   for (const col of all) {
-    const key = norm(col.list.name);
-    if (FIXED.has(key)) continue;
-    if (!profileColMap.has(key)) profileColMap.set(key, col);
+    const rawName = col.list.name;
+    const key = norm(rawName);
+    if (key === 'originals') continue;
+
+    if (singleBoard) {
+      if (isSystemListName(rawName) || isRunsListName(rawName)) continue;
+      if (isProfileListName(rawName)) {
+        const displayName = stripProfilePrefix(rawName);
+        const displayKey = norm(displayName);
+        if (profileColMap.has(displayKey)) {
+          if (!dupeKeys.has(displayKey)) {
+            problems.push({ message: `two open columns with the same profile name "${displayName}", rename or archive one`, where: 'Settings board' });
+            dupeKeys.add(displayKey);
+          }
+        } else if (FIXED.has(displayKey)) {
+          warnings.push(`list "${rawName.trim()}" has a 👤 prefix but "${displayName}" is a shared list (Deal-breakers, Nice to have, About me); remove the 👤 prefix`);
+        } else {
+          profileColMap.set(displayKey, { ...col, displayName });
+        }
+        continue;
+      }
+      if (FIXED.has(key)) continue;
+      // Other lists on the Settings board are ignored; warn if they look like profiles.
+      const hasProfileCard = col.cards.some((c) => PROFILE_SPEC_NAMES.has(norm(c.name)));
+      if (hasProfileCard) {
+        warnings.push(`list "${rawName.trim()}" looks like a profile; start its name with 👤 to use it`);
+      }
+    } else {
+      if (FIXED.has(key)) continue;
+      const displayName = stripProfilePrefix(rawName);
+      const displayKey = norm(displayName);
+      if (profileColMap.has(displayKey)) {
+        if (!dupeKeys.has(displayKey)) {
+          problems.push({ message: `two open columns named "${profileColMap.get(displayKey)!.displayName}", rename or archive one`, where: boardLabel });
+          dupeKeys.add(displayKey);
+        }
+      } else {
+        profileColMap.set(displayKey, { ...col, displayName });
+      }
+    }
   }
+
+  const dealBreakers = readFixedList(all, LISTS.dealBreakers, DEAL_BREAKERS, problems, boardLabel);
+  const niceToHave = readFixedList(all, LISTS.niceToHave, NICE_TO_HAVE, problems, boardLabel);
+
   const profileCols = [...profileColMap.values()];
 
   if (profileCols.length === 0) {
-    problems.push({ message: 'no profile column found', where: 'Profiles board' });
+    problems.push({ message: 'no profile column found', where: boardLabel });
   }
 
-  const profiles = profileCols.map((col) => readProfileCol(col, problems));
+  const profiles = profileCols.map((col) => readProfileCol(col, problems, col.displayName));
 
   if (profiles.length > 0 && profiles.every((p) => !p.active)) {
-    problems.push({ message: 'at least one profile must be active', where: 'Profiles board' });
+    problems.push({ message: 'at least one profile must be active', where: boardLabel });
   }
 
   // About me: CV and Personal details.
@@ -180,7 +227,7 @@ export function readProfilesBoard(
   const aboutMeCol = all.find((x) => norm(x.list.name) === norm(LISTS.aboutMe));
 
   if (!aboutMeCol) {
-    problems.push({ message: `no "${LISTS.aboutMe}" column`, where: 'Profiles board' });
+    problems.push({ message: `no "${LISTS.aboutMe}" column`, where: boardLabel });
   } else {
     const c: Col = { name: LISTS.aboutMe, cards: aboutMeCol.cards };
 
@@ -228,6 +275,6 @@ export function readProfilesBoard(
     }
   }
 
-  if (problems.length > 0) return { board: null, problems };
-  return { board: { dealBreakers, niceToHave, profiles, cv, personalDetails }, problems: [] };
+  if (problems.length > 0) return { board: null, problems, warnings };
+  return { board: { dealBreakers, niceToHave, profiles, cv, personalDetails }, problems: [], warnings };
 }

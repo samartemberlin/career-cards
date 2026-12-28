@@ -11,7 +11,7 @@ import { maskHook, replaceWebhooks } from '../../tools/onboard/apply.ts';
 import { denyBoardListing } from '../../tools/sample/guard.ts';
 import { main } from '../../tools/onboard.ts';
 
-const ROLES: Role[] = ['jobs', 'profiles', 'system'];
+const ROLES: Role[] = ['jobs', 'profiles'];  // fresh setup = single-board mode (2 boards)
 const OWNER: TMember = { id: 'a1'.padEnd(24, '0'), username: 'usera' };
 const BOT: TMember = { id: 'b0'.padEnd(24, '0'), username: 'samplebot' };
 const WS = 'e'.repeat(24);
@@ -105,11 +105,11 @@ describe('--relay and --repo', () => {
     assert.equal(code, 0, out);
     // The callback URL is a relay path; it should not say /trello.
     const webhookCalls = fake.requests.filter((r) => r.method === 'POST' && r.path === '/webhooks');
-    assert.equal(webhookCalls.length, 3, `expected 3 webhook creates, got:\n${out}`);
-    // Variables block: JOBS_BOARD_ID, PROFILES_BOARD_ID, SYSTEM_BOARD_ID, BOT_USERNAME
+    assert.equal(webhookCalls.length, 2, `expected 2 webhook creates (single-board mode), got:\n${out}`);
+    // Variables block: JOBS_BOARD_ID, PROFILES_BOARD_ID, BOT_USERNAME; no SYSTEM_BOARD_ID in single-board mode
     assert.match(out, /JOBS_BOARD_ID=[0-9a-f]{24}/);
     assert.match(out, /PROFILES_BOARD_ID=[0-9a-f]{24}/);
-    assert.match(out, /SYSTEM_BOARD_ID=[0-9a-f]{24}/);
+    assert.ok(!out.includes('SYSTEM_BOARD_ID='), `unexpected SYSTEM_BOARD_ID in output:\n${out}`);
     assert.match(out, /BOT_USERNAME=samplebot/);
     // No automation-rule hint with --relay
     assert.ok(!/automation rule/i.test(out), `unexpected automation hint:\n${out}`);
@@ -130,12 +130,12 @@ describe('--relay and --repo', () => {
     // We verify via tokenWebhooks().
     const bot = clientFor(fake.fetch);
     const hooks = await bot.tokenWebhooks();
-    assert.equal(hooks.length, 3);
+    assert.equal(hooks.length, 2);
     for (const h of hooks) {
       assert.match(h.callbackURL, /^https:\/\/relay\.example\.com\/hook\/org\/myrepo\/[A-Za-z0-9_-]{22}$/);
       assert.ok(!h.callbackURL.endsWith('/trello'), `callback must not end with /trello: ${h.callbackURL}`);
     }
-    // All three boards get the same callback URL.
+    // All boards get the same callback URL.
     const urls = new Set(hooks.map((h) => h.callbackURL));
     assert.equal(urls.size, 1);
   });
@@ -228,21 +228,21 @@ describe('--relay and --repo', () => {
 });
 
 describe('--replace-webhooks', () => {
-  it('replaceWebhooks deletes only differing webhooks on the three named boards', async () => {
+  it('replaceWebhooks deletes only differing webhooks on the named boards', async () => {
     const { fake, ids } = await boards();
     const bot = clientFor(fake.fetch);
     // Create webhooks pointing at an old callback URL.
     const OLD_URL = 'https://old.example.com/trello';
     const NEW_URL = 'https://new.example.com/trello';
     for (const role of ROLES) {
-      await bot.createWebhook(ids[role], OLD_URL, `career-cards ${role}`);
+      await bot.createWebhook(ids[role]!, OLD_URL, `career-cards ${role}`);
     }
     const before = await bot.tokenWebhooks();
-    assert.equal(before.length, 3);
+    assert.equal(before.length, 2);
     // Replace: delete the ones pointing at OLD_URL, leave NEW_URL alone.
     const result = await replaceWebhooks(bot, ids, NEW_URL);
-    assert.equal(result.length, 3, 'all three boards had differing webhooks');
-    assert.ok(result.every((r) => r.action === 'deleted'), 'all three should be deleted');
+    assert.equal(result.length, 2, 'both boards had differing webhooks');
+    assert.ok(result.every((r) => r.action === 'deleted'), 'all should be deleted');
     assert.ok(result.every((r) => r.oldURL === OLD_URL), 'old URL recorded in every result');
     const after = await bot.tokenWebhooks();
     assert.equal(after.length, 0, 'all old webhooks removed');
@@ -254,13 +254,13 @@ describe('--replace-webhooks', () => {
     const SAME_URL = 'https://relay.example.com/hook/org/repo/abcdefghijklmnopqrstuv';
     // Create webhooks pointing at the new callback URL already.
     for (const role of ROLES) {
-      await bot.createWebhook(ids[role], SAME_URL, `career-cards ${role}`);
+      await bot.createWebhook(ids[role]!, SAME_URL, `career-cards ${role}`);
     }
     // No webhooks differ, nothing should be deleted.
     const result = await replaceWebhooks(bot, ids, SAME_URL);
     assert.equal(result.length, 0, 'no webhooks differ');
     const after = await bot.tokenWebhooks();
-    assert.equal(after.length, 3, 'webhooks unchanged');
+    assert.equal(after.length, 2, 'webhooks unchanged');
   });
 
   it('replaceWebhooks only touches the three named boards, not others', async () => {
@@ -280,10 +280,10 @@ describe('--replace-webhooks', () => {
     const { fake, ids } = await boards();
     const OLD_URL = 'https://old.example.com/trello';
     const NEW_URL = 'https://new.example.com/trello';
-    // Bot token creates webhooks on all three state boards.
+    // Bot token creates webhooks on all named state boards.
     const bot = clientFor(fake.fetch);
     for (const role of ROLES) {
-      await bot.createWebhook(ids[role], OLD_URL, `career-cards ${role}`);
+      await bot.createWebhook(ids[role]!, OLD_URL, `career-cards ${role}`);
     }
     // Bot token also has a webhook on a 4th board (not in the state).
     const fourthId = 'f'.repeat(24);
@@ -298,10 +298,10 @@ describe('--replace-webhooks', () => {
     await owner.createWebhook(ids.jobs, OWNER_URL, 'owner webhook on jobs');
 
     const result = await replaceWebhooks(bot, ids, NEW_URL);
-    // Only the three state boards are deleted (via bot token).
-    assert.equal(result.length, 3, `expected 3 results, got ${result.length}`);
+    // Only the named state boards are deleted (via bot token); single-board mode = 2 boards.
+    assert.equal(result.length, 2, `expected 2 results, got ${result.length}`);
     const deletedBoards = result.map((r) => r.board).sort();
-    assert.deepEqual(deletedBoards, ['jobs', 'profiles', 'system']);
+    assert.deepEqual(deletedBoards, ['jobs', 'profiles']);
     assert.ok(result.every((r) => r.action === 'deleted'));
 
     // The bot's 4th-board webhook must survive.
@@ -311,9 +311,9 @@ describe('--replace-webhooks', () => {
     const ownerRemaining = await owner.tokenWebhooks();
     assert.ok(ownerRemaining.some((w) => w.idModel === ids.jobs && w.callbackURL === OWNER_URL), 'owner token webhook must survive');
 
-    // Exactly 3 DELETE calls: one per state board, none for the 4th.
+    // Exactly 2 DELETE calls: one per state board, none for the 4th.
     const deletes = fake.requests.filter((r) => r.method === 'DELETE');
-    assert.equal(deletes.length, 3, `expected 3 DELETE calls, got ${deletes.length}`);
+    assert.equal(deletes.length, 2, `expected 2 DELETE calls, got ${deletes.length}`);
   });
 
   it('--dry-run deletes nothing', async () => {
@@ -322,16 +322,16 @@ describe('--replace-webhooks', () => {
     const OLD_URL = 'https://old.example.com/trello';
     const NEW_URL = 'https://new.example.com/trello';
     for (const role of ROLES) {
-      await bot.createWebhook(ids[role], OLD_URL, `career-cards ${role}`);
+      await bot.createWebhook(ids[role]!, OLD_URL, `career-cards ${role}`);
     }
     // Run with dryRun: true
     const result = await replaceWebhooks(bot, ids, NEW_URL, { dryRun: true });
-    assert.equal(result.length, 3);
+    assert.equal(result.length, 2);
     assert.ok(result.every((r) => r.action === 'skipped'), 'dry run: all should be skipped');
     assert.ok(result.every((r) => r.oldURL === OLD_URL), 'old URL recorded');
     // Webhooks still exist
     const after = await bot.tokenWebhooks();
-    assert.equal(after.length, 3, 'webhooks unchanged in dry run');
+    assert.equal(after.length, 2, 'webhooks unchanged in dry run');
     // No DELETE calls were made
     const deletes = fake.requests.filter((r) => r.method === 'DELETE');
     assert.equal(deletes.length, 0, 'no DELETE requests in dry run');
@@ -347,7 +347,7 @@ describe('--replace-webhooks', () => {
     const bot = clientFor(fake.fetch);
     const OLD_URL = 'https://old.example.com/trello';
     for (const role of ROLES) {
-      await bot.createWebhook(ids[role], OLD_URL, `career-cards ${role}`);
+      await bot.createWebhook(ids[role]!, OLD_URL, `career-cards ${role}`);
     }
     fake.requests = [];
     const { code, out } = await cli(fake, state)(
@@ -357,8 +357,7 @@ describe('--replace-webhooks', () => {
     assert.equal(code, 0, out);
     // Should print "would be deleted" for each board, with the old callback shown (masked if relay).
     assert.match(out, /would be deleted Jobs.*old\.example\.com/);
-    assert.match(out, /would be deleted Profiles.*old\.example\.com/);
-    assert.match(out, /would be deleted System.*old\.example\.com/);
+    assert.match(out, /would be deleted Settings.*old\.example\.com/);
     // No DELETE requests should be made
     const deletes = fake.requests.filter((r) => r.method === 'DELETE');
     assert.equal(deletes.length, 0, `unexpected DELETE requests in dry run:\n${out}`);
@@ -372,7 +371,7 @@ describe('--replace-webhooks', () => {
     const bot = clientFor(fake.fetch);
     const OLD_URL = 'https://old.example.com/trello';
     for (const role of ROLES) {
-      await bot.createWebhook(ids[role], OLD_URL, `career-cards ${role}`);
+      await bot.createWebhook(ids[role]!, OLD_URL, `career-cards ${role}`);
     }
     const { code, out } = await cli(fake, state)(
       ['--replace-webhooks', '--relay', 'https://relay.example.com', '--repo', 'org/repo'],
@@ -380,8 +379,7 @@ describe('--replace-webhooks', () => {
     );
     assert.equal(code, 0, out);
     assert.match(out, /webhook deleted Jobs.*was:.*old\.example\.com/);
-    assert.match(out, /webhook deleted Profiles.*was:.*old\.example\.com/);
-    assert.match(out, /webhook deleted System.*was:.*old\.example\.com/);
+    assert.match(out, /webhook deleted Settings.*was:.*old\.example\.com/);
     // Confirm webhooks are gone
     const remaining = await bot.tokenWebhooks();
     // The new webhooks were created by ensureWebhooks, old ones were deleted
@@ -429,7 +427,7 @@ describe('--replace-webhooks', () => {
     const bot = clientFor(fake.fetch);
     const OLD_URL = 'https://old.example.com/trello';
     for (const role of ROLES) {
-      await bot.createWebhook(ids[role], OLD_URL, `career-cards ${role}`);
+      await bot.createWebhook(ids[role]!, OLD_URL, `career-cards ${role}`);
     }
     // Now re-disable HEAD and run with --replace-webhooks: ensure fails → old webhooks kept.
     fake.webhookHeadOk = false;
@@ -445,7 +443,7 @@ describe('--replace-webhooks', () => {
     fake.webhookHeadOk = true;
     const remaining = await bot.tokenWebhooks();
     const oldHooks = remaining.filter((w) => w.callbackURL === OLD_URL);
-    assert.equal(oldHooks.length, 3, 'all three old webhooks must survive when ensure failed');
+    assert.equal(oldHooks.length, 2, 'both old webhooks must survive when ensure failed');
   });
 });
 

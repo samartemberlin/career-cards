@@ -103,7 +103,7 @@ function writeStateFile(file: string, ids: Partial<BoardIds>): void {
   writeFileSync(file, JSON.stringify({ ...base, ...ids }, null, 2) + '\n');
 }
 
-const TITLE: Record<Role, string> = { jobs: 'Jobs', profiles: 'Profiles', system: 'System' };
+const TITLE: Record<Role, string> = { jobs: 'Jobs', profiles: 'Settings', system: 'System' };
 
 export async function main(
   argv: string[],
@@ -170,13 +170,13 @@ export async function main(
       out('Dry run: nothing was changed.');
       // --replace-webhooks --dry-run: list what would be replaced without deleting.
       if (args.replaceWebhooks && callbackURL !== undefined) {
-        if (ids.jobs && ids.profiles && ids.system) {
-          const dryIds: BoardIds = { jobs: ids.jobs, profiles: ids.profiles, system: ids.system };
+        if (ids.jobs && ids.profiles) {
+          const dryIds: BoardIds = { jobs: ids.jobs, profiles: ids.profiles, system: ids.system ?? ids.profiles };
           for (const w of await replaceWebhooks(botRaw, dryIds, callbackURL, { dryRun: true })) {
             if (w.action === 'skipped') out(`webhook would be deleted ${w.title} (was: ${maskHook(w.oldURL)}) (dry run)`);
           }
         } else {
-          out('replace-webhooks: not all three boards in state, skipped');
+          out('replace-webhooks: jobs and profiles boards not in state, skipped');
         }
       }
       return plan.refuse.length ? 1 : 0;
@@ -201,11 +201,12 @@ export async function main(
     out(formatPlan(after));
     let ok = r.failed.length === 0 && after.refuse.length === 0 && after.actions.length === 0;
 
-    if (!saved.jobs || !saved.profiles || !saved.system) {
-      out('Not all three boards exist yet: run again.');
+    if (!saved.jobs || !saved.profiles) {
+      out('Not all boards exist yet: run again.');
       return 1;
     }
-    const all: BoardIds = { jobs: saved.jobs, profiles: saved.profiles, system: saved.system };
+    // In single-board mode system is absent; use profiles id so webhooks/output are consistent.
+    const all: BoardIds = { jobs: saved.jobs, profiles: saved.profiles, system: saved.system ?? saved.profiles };
     if (callbackURL !== undefined && after.refuse.length === 0) {
       const ensureResults = await ensureWebhooks(botRaw, all, callbackURL);
       for (const w of ensureResults) {
@@ -213,10 +214,10 @@ export async function main(
         ok &&= w.result === 'created' || w.result === 'exists';
       }
       if (args.replaceWebhooks) {
-        const allowedBoards = new Set(
+        const allowedBoards = new Set<string>(
           ensureResults
             .filter((w) => w.result === 'created' || w.result === 'exists')
-            .map((w) => all[w.board as Role]),
+            .flatMap((w) => { const id = all[w.board as Role]; return id ? [id] : []; }),
         );
         for (const w of await replaceWebhooks(botRaw, all, callbackURL, { allowedBoards })) {
           if (w.action === 'deleted') out(`webhook deleted ${w.title} (was: ${maskHook(w.oldURL)})`);
@@ -225,13 +226,18 @@ export async function main(
         }
       }
     }
-    out(`JOBS_BOARD_ID=${all.jobs} PROFILES_BOARD_ID=${all.profiles} SYSTEM_BOARD_ID=${all.system}`);
+    // In single-board mode all.system === all.profiles; only print SYSTEM_BOARD_ID when separate.
+    const boardIdLine = saved.system
+      ? `JOBS_BOARD_ID=${all.jobs} PROFILES_BOARD_ID=${all.profiles} SYSTEM_BOARD_ID=${all.system}`
+      : `JOBS_BOARD_ID=${all.jobs} PROFILES_BOARD_ID=${all.profiles}`;
+    out(boardIdLine);
     if (args.relay !== undefined) {
       // With relay: print the bot's Trello username for the repo variable; no automation rule.
       const botUsername = (await botRaw.me()).username;
       out(`BOT_USERNAME=${botUsername}`);
     } else if (args.url !== undefined) {
-      out('Create this automation rule on the System board:');
+      const boardName = saved.system ? 'System' : 'Settings';
+      out(`Create this automation rule on the ${boardName} board:`);
       out(automationRule(args.url));
     }
     return ok ? 0 : 1;

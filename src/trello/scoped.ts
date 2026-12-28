@@ -286,11 +286,11 @@ export function scopeBotClient(api: TrelloApi, scope: Scope): BotApi {
   };
 }
 
-/** Entry point for src/: scopes the client to the user's three boards with Originals protection always on.
- * Use this instead of scopeBotClient when profilesBoard is known — it cannot be accidentally omitted. */
+/** Entry point for src/: scopes the client to the user's boards with Originals protection always on.
+ * Deduplicates the board list so single-board mode (profiles === system) works correctly. */
 export function scopeUserBoards(api: TrelloApi, boards: UserBoards): BotApi {
   return scopeBotClient(api, {
-    boards: [boards.jobs, boards.profiles, boards.system],
+    boards: [...new Set([boards.jobs, boards.profiles, boards.system])],
     profilesBoard: boards.profiles,
     jobsBoard: boards.jobs,
   });

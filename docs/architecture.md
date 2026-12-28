@@ -20,7 +20,7 @@ run:  lock → config cards → compile cards → job keys → scan → dedup �
 | `refilter`: re-applies Config to run columns (never To apply); moves non-matching cards to Irrelevant and bot-moved ones back when they pass; compares each card's stored score (newest refilter comment, else trace) with today's `min_score`, re-scoring only after a Profiles edit; resumes from the cursor in its last reply ([design](refilter-design.md)) | [refilter.ts](../src/bot/refilter.ts), [refilter-marker.ts](../src/trello/refilter-marker.ts) |
 | Pipeline (ported from samjobs) | [src/pipeline/](../src/pipeline/) |
 | Trello: card formats, paced client | [cards.ts](../src/trello/cards.ts), [api.ts](../src/trello/api.ts), [client.ts](../src/trello/client.ts) |
-| Trello: scope guard | every Trello call is scoped to the user's three boards; writes into `Originals` throw — [scoped.ts](../src/trello/scoped.ts) |
+| Trello: scope guard | every Trello call is scoped to the user's boards (two in single-board mode, three in legacy mode); writes into `Originals` throw — [scoped.ts](../src/trello/scoped.ts) |
 | Trello: private-board check | boards must be private, open and have no unexpected members — [private.ts](../src/trello/private.ts) |
 | Trello: card writer | job cards in score order, label resolver, JD attachment, archiving — [writer.ts](../src/trello/writer.ts) |
 | Config schema, config cards reader | [schema.ts](../src/config/schema.ts), [trello/config.ts](../src/trello/config.ts), [profiles-board.ts](../src/trello/profiles-board.ts), card catalogue [cards.ts](../src/config/cards.ts) |

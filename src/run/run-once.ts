@@ -203,7 +203,7 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
     log(`run ${column}: ${state}${extra.reason ? ` (${extra.reason})` : ''}`);
     if (opts.dryRun) return outcome(view(state, extra));
     try {
-      const runs = await findRunsList(api, deps.boards.system, { create: true });
+      const runs = await findRunsList(api, deps.boards.system, { create: true, singleBoard: deps.boards.profiles === deps.boards.system });
       statusCard = await createStatusCard(api, runs!.id, view(state, extra));
     } catch (e) {
       log(`status card could not be written: ${firstLine(message(e))}`);
@@ -262,12 +262,15 @@ export async function runOnce(deps: RunDeps, opts: RunOpts): Promise<RunOutcome>
       throw new RunStop('config error');
     }
     const { settings } = cfg;
+    if (cfg.notices.length) stats.warnings.push(...cfg.notices);
     // opts.budgetMs (from RUN_BUDGET_MIN env) wins; otherwise Settings' run_minutes drives the budget.
     const budgetMs = opts.budgetMs ?? settings.run_minutes * 60_000;
 
     const me = await api.me();
+    // Deduplicate: in single-board mode, profiles === system; checking the same board twice is harmless but wasteful.
+    const boardIds = [...new Set([deps.boards.jobs, deps.boards.profiles, deps.boards.system])];
     const privacy = await checkBoardsPrivate(
-      api, [deps.boards.jobs, deps.boards.profiles, deps.boards.system],
+      api, boardIds,
       { allowedMembers: settings.allowed_members, botUsername: me.username },
     );
     if (privacy.length) {

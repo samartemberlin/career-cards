@@ -28,5 +28,5 @@ export function testConfig(o: {
   settings: Settings; dream: string; cv: string; personalDetails: string[]; profiles?: { name: string; active: boolean }[];
 }): UserConfig {
   const board = testBoard(o);
-  return { settings: o.settings, sources: { add: [], drop: [] }, board, sharedCv: board.cv, personalDetails: board.personalDetails };
+  return { settings: o.settings, sources: { add: [], drop: [] }, board, sharedCv: board.cv, personalDetails: board.personalDetails, notices: [] };
 }

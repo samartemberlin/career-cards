@@ -6,7 +6,8 @@ import type { Job } from '../pipeline/keys.ts';
 import { scoreAll } from '../pipeline/score.ts';
 import { buildScoreContext, PrivacyError } from '../privacy.ts';
 import { compileUser } from '../run/profiles.ts';
-import { RUNS_LIST, parseStatusCard, topRules } from '../run/status.ts';
+import { parseStatusCard, topRules } from '../run/status.ts';
+import { isRunsListName } from '../trello/list-roles.ts';
 import { evidenceOf, ruleId } from '../run/stats.ts';
 import type { TCard, TListChangeAction, TComment } from '../trello/api.ts';
 import { isRunColumnName, isRunSummaryTitle, normalizeListName, parseJobTrace } from '../trello/cards.ts';
@@ -84,7 +85,7 @@ async function runActive(ctx: CommandCtx): Promise<HandlerResult | null> {
 async function checkTriggerCard(ctx: CommandCtx): Promise<HandlerResult | null> {
   const card = await ctx.api.card(ctx.action.cardId);
   if (card.idBoard === ctx.boards.jobs) return null;
-  if (card.idBoard === ctx.boards.system && card.list.name.trim() === RUNS_LIST && parseStatusCard(card)) return null;
+  if (card.idBoard === ctx.boards.system && isRunsListName(card.list.name) && parseStatusCard(card)) return null;
   return { text: WHERE, uncounted: true };
 }
 
@@ -201,10 +202,8 @@ const position = (s: Slot) => `${s.list.id}.${s.card.id}`;
  */
 async function readCursor(ctx: CommandCtx): Promise<string | null> {
   const since = new Date(ctx.now.getTime() - 7 * 24 * 3600 * 1000).toISOString();
-  const comments = [
-    ...await ctx.api.boardComments(ctx.boards.jobs, { since }),
-    ...await ctx.api.boardComments(ctx.boards.system, { since }),
-  ];
+  const boardIds = [...new Set([ctx.boards.jobs, ctx.boards.system])];
+  const comments = (await Promise.all(boardIds.map((b) => ctx.api.boardComments(b, { since })))).flat();
   const newest = comments
     .filter((c) => c.idMemberCreator === ctx.me.id)
     .map((c) => ({ date: Date.parse(c.date), cursor: parseMarker(c.text)?.refilter }))

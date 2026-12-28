@@ -6,7 +6,7 @@ export type CardKey =
   | 'roles' | 'words' | 'dream' | 'examples' | 'active'   // one list per profile
   | 'cv' | 'details';                                     // About me
 
-export type CardSpec = { key: CardKey; name: string; questions: string[]; required: boolean };
+export type CardSpec = { key: CardKey; name: string; questions: string[]; required?: boolean };
 
 export const LISTS = {
   dealBreakers: 'Deal-breakers',
@@ -119,7 +119,7 @@ export const PROFILE: CardSpec[] = [
   {
     key: 'active',
     name: 'Active',
-    required: true,
+    // Not required: missing card means the profile is active. Present: yes → active, no → inactive.
     questions: [
       'Is this profile switched on? Write yes or no.',
     ],

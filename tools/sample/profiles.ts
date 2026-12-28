@@ -96,7 +96,7 @@ export function starterProfiles(): BoardLayout {
     lists: [
       { name: LISTS.dealBreakers, cards: DEAL_BREAKERS.map(toTemplate) },
       { name: LISTS.niceToHave, cards: NICE_TO_HAVE.map(toTemplate) },
-      { name: 'My profile', cards: PROFILE.map(toTemplate) },
+      { name: 'My profile', cards: PROFILE.filter((s) => s.key !== 'active').map(toTemplate) },
       { name: LISTS.aboutMe, cards: ABOUT_ME.map(toTemplate) },
     ],
   };
