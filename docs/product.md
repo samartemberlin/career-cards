@@ -46,7 +46,8 @@ Each user runs their own copy of this bot. Status: built = on `main` with tests;
 **Nightly run**
 1. A Trello automation rule POSTs to `/trigger/run` at the user's chosen time; `serve` starts `run`.
 2. `run` takes the run lock (a held lock exits without running), validates config cards, compiles the Profiles cards (a card it cannot use stops the run, naming the card), loads every job key on the Jobs board.
-3. Scan, drop known keys, filter, fetch descriptions, filter again, extract facts, score up to the cap.
+3. Scan, drop known keys, filter, fetch descriptions (non-LinkedIn in parallel; LinkedIn one-by-one, capped at `linkedin_descriptions`), filter again, extract facts, score up to `scoring_cap` — LinkedIn jobs enter the scoring batch first so a time or cap cut drops non-LinkedIn first.
+   Settings keys: `scoring_cap`, `run_minutes`, `linkedin_descriptions` — see [user guide](user-guide.md) for tuning guidance.
 4. Create a column named by start time: summary card, then job cards best first. Jobs at or above `min_score` go in the column; below-minimum jobs go directly to Irrelevant with a refilter marker.
 5. Check whether jobs already on the board are still live (`refresh`); closed postings move to Closed.
 6. Archive the cards of run columns the user archived. Write one status card, `✅` or `❌`, on top of System › Runs.

@@ -408,6 +408,32 @@ test('the scan and the description fetches share the run deadline', async () => 
   assert.deepEqual([...jdDeadlines], [scanDeadline]);
 });
 
+test('run_minutes in Settings sets the budget (deadline = t0 + run_minutes - 5 min margin)', async () => {
+  const t = await setup();
+  t.fake.setCardDesc(t.settingsCard,
+    '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\nmin_score: 0\nrun_minutes: 70\n```');
+  let scanDeadline = 0;
+  const scan = t.deps.scan;
+  t.deps.scan = (plan, o) => { scanDeadline = o.deadline; return scan(plan, o); };
+  const t0 = Date.now();
+  await run(t.deps);
+  // budget = 70 min; scoring margin = 5 min; deadline = t0 + 65 min
+  assert.ok(Math.abs(scanDeadline - (t0 + 65 * 60_000)) < 5_000, `deadline should use run_minutes=70 budget`);
+});
+
+test('opts.budgetMs (from RUN_BUDGET_MIN) wins over run_minutes in Settings', async () => {
+  const t = await setup();
+  t.fake.setCardDesc(t.settingsCard,
+    '```yaml\ntimezone: Europe/Berlin\nproviders: [claude, gemini]\nallowed_members: [samplebot]\nbot_keyword: /bot\nmin_score: 0\nrun_minutes: 70\n```');
+  let scanDeadline = 0;
+  const scan = t.deps.scan;
+  t.deps.scan = (plan, o) => { scanDeadline = o.deadline; return scan(plan, o); };
+  const t0 = Date.now();
+  await run(t.deps, { budgetMs: 20 * 60_000 });
+  // opts.budgetMs = 20 min should win over run_minutes = 70
+  assert.ok(Math.abs(scanDeadline - (t0 + 15 * 60_000)) < 5_000, `budgetMs should override run_minutes`);
+});
+
 test('a Sources Drop typo is a warning on a ✅ card', async () => {
   const t = await setup({ defaults: { portals: {}, extra: {} } });
   const out = await run(t.deps);

@@ -37,6 +37,7 @@ const REPLY_CLOCK = new Date(Date.now()).toISOString();
 const cfg: UserConfig = testConfig({
   settings: {
     timezone: 'UTC', providers: ['gemini'], scoring_cap: 150, min_score: 4,
+    run_minutes: 55, linkedin_descriptions: 40,
     linkedin: false, allowed_members: [], bot_keyword: '/bot',
     caps: { model_per_day: 30, model_per_card_per_day: 8, research_per_day: 10, static_per_day: 100 },
   },

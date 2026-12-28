@@ -35,7 +35,10 @@ This is a Trello automation rule you set up once (the bot can't create it):
 Cards already past To apply don't get it retroactively; add it by hand once. The rule runs only when a card enters To
 apply, well within the free plan's 250 automation runs a month.
 
-The `ℹ️ Run · 252 new · 3 below min · 1907 filtered · 120 deferred` card says: 252 cards written, 3 jobs scored below minimum and placed in Irrelevant, 1907 jobs filtered out before scoring, 120 good candidates not reached this time (the card says why).
+The `ℹ️ Run · 252 new · 3 below min · 1907 filtered · 120 deferred` card says: 252 cards written, 3 jobs scored below minimum and placed in Irrelevant, 1907 jobs filtered out before scoring, 120 good candidates not reached this time (the card says why). The two most common reasons for deferred:
+
+- **LinkedIn description cap** — raise `linkedin_descriptions` in Settings. Also raise `scoring_cap` to at least that value: the effective LinkedIn fetch count is `min(linkedin_descriptions, 2 × scoring_cap)`, and scoring is capped at `scoring_cap`. Raising `linkedin_descriptions` alone moves the cap; it does not reduce total deferred unless `scoring_cap` keeps up.
+- **Out of time** — raise `run_minutes` in Settings, up to 85 on a self-hosted runner; keep 55 on GitHub's free minutes.
 
 ## Talking to the bot
 

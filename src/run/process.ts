@@ -41,7 +41,7 @@ export function isoDateIn(d: Date, timeZone: string): string {
 }
 
 export type ProcessDeps = {
-  fetchJd: (job: { key: string; url: string }, o?: { deadline?: number }) => Promise<FetchJdResult | null>;
+  fetchJd: (job: { key: string; url: string }, o?: { deadline?: number; linkedinCap?: number }) => Promise<FetchJdResult | null>;
   /** null when masking failed: then nothing is described or scored. */
   ctx: MaskedContext | null;
   extractor: string;
@@ -132,14 +132,17 @@ export async function processJobs(
   }
 
   // Split LinkedIn and fetch caps for deferredBy tracking.
+  // LinkedIn jobs come first so fetch and scoring caps cut non-LinkedIn before LinkedIn.
   let linkedinLeft = maxLinkedinJd;
   const ordered = newestFirst(survivors);
-  const afterLinkedin: Job[] = [];
+  const linkedinJobs: Job[] = [];
+  const nonLinkedinJobs: Job[] = [];
   let linkedinCapCount = 0;
   for (const j of ordered) {
-    if (isLinkedin(j)) { if (linkedinLeft > 0) { linkedinLeft--; afterLinkedin.push(j); } else linkedinCapCount++; }
-    else afterLinkedin.push(j);
+    if (isLinkedin(j)) { if (linkedinLeft > 0) { linkedinLeft--; linkedinJobs.push(j); } else linkedinCapCount++; }
+    else nonLinkedinJobs.push(j);
   }
+  const afterLinkedin = [...linkedinJobs, ...nonLinkedinJobs];
   const toFetch = afterLinkedin.slice(0, maxFetch);
   const fetchCapCount = afterLinkedin.length - toFetch.length;
   stats.jd.deferred += linkedinCapCount + fetchCapCount;
@@ -150,7 +153,7 @@ export async function processJobs(
   const fetchOne = async (j: Job) => {
     if (Date.now() >= deadline) { stats.jd.deferred++; stats.deferredBy.time++; return; }
     let r: FetchJdResult | null = null;
-    try { r = await deps.fetchJd({ key: j.key, url: j.url }, { deadline }); } catch (e) { log(`JD fetch failed ${j.key}: ${(e as Error).message}`); }
+    try { r = await deps.fetchJd({ key: j.key, url: j.url }, { deadline, linkedinCap: maxLinkedinJd }); } catch (e) { log(`JD fetch failed ${j.key}: ${(e as Error).message}`); }
     if (r) { jdOf.set(j.key, r); stats.jd.fetched++; } else stats.jd.missing++;
   };
   // LinkedIn throttles bursts and a blocked request waits for minutes: everything else first, then LinkedIn one at a time.
