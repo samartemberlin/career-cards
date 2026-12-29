@@ -162,13 +162,16 @@ jobs:
 
       # Layer 2: last-resort reply when Layer 1 never ran (checkout failed, OOM, runner killed).
       # Uses curl + Trello key/token already in the job env; no checkout or node_modules needed.
-      # Limitation: keyword detection uses the default /bot only (can't read Settings here).
+      # Limitation: keyword detection uses the default /bot keyword only (can't read Settings here).
       - name: Reply on failure
         if: failure() || cancelled()
         env:
           TRELLO_KEY: ${{ secrets.TRELLO_KEY }}
           TRELLO_TOKEN: ${{ secrets.TRELLO_TOKEN }}
           ACTION_ID: ${{ inputs.action_id }}
+          JOBS_BOARD_ID: ${{ vars.JOBS_BOARD_ID }}
+          PROFILES_BOARD_ID: ${{ vars.PROFILES_BOARD_ID }}
+          SYSTEM_BOARD_ID: ${{ vars.SYSTEM_BOARD_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           id="${ACTION_ID}"
@@ -196,7 +199,15 @@ jobs:
           comment_text=$(echo "$action" | jq -r '.data.text // ""' 2>/dev/null) || { echo "error-reply: could not parse comment text"; exit 0; }
           author_id=$(echo "$action" | jq -r '.idMemberCreator // ""' 2>/dev/null) || true
           card_id=$(echo "$action" | jq -r '.data.card.id // ""' 2>/dev/null) || { echo "error-reply: could not parse card id"; exit 0; }
+          board_id=$(echo "$action" | jq -r '.data.board.id // ""' 2>/dev/null) || { echo "error-reply: could not parse board id"; exit 0; }
           [ -n "$card_id" ] || { echo "error-reply: missing card id"; exit 0; }
+
+          # Scope guard: only post on the job's own boards (replaces scoped.ts; see INVARIANTS.md exception)
+          board_allowed=false
+          for b in "${JOBS_BOARD_ID:-}" "${PROFILES_BOARD_ID:-}" "${SYSTEM_BOARD_ID:-}"; do
+            [ -n "$b" ] && [ "$b" = "$board_id" ] && board_allowed=true && break
+          done
+          [ "$board_allowed" = "true" ] || { echo "error-reply: board ${board_id} not in job boards"; exit 0; }
 
           # Must not be from the bot itself (compare by member id)
           [ -z "$author_id" ] || [ "$author_id" != "$bot_id" ] || { echo "error-reply: author is the bot"; exit 0; }
@@ -218,7 +229,8 @@ jobs:
           # Check if the bot already replied: look for the action's marker in the bot's comments (compare by member id)
           marker_base="https://career-cards.invalid/r/${id}/"
           already=$(echo "$comments" | jq --arg bot_id "$bot_id" --arg base "$marker_base" \
-            '[.[] | select(.idMemberCreator == $bot_id) | .data.text] | any(contains($base))' 2>/dev/null) || already="false"
+            '[.[] | select(.idMemberCreator == $bot_id) | select(.data.text != null) | .data.text] | any(contains($base))' \
+            2>/dev/null) || { echo "error-reply: could not check replies"; exit 0; }
           [ "$already" = "true" ] && { echo "error-reply: already answered"; exit 0; }
 
           # Build reply with the hidden marker (ZWNJ = U+200C, UTF-8 E2 80 8C)

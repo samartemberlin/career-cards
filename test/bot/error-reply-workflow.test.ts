@@ -113,9 +113,32 @@ test('Layer 2: script fetches bot identity from /members/me (I2)', () => {
   assert.ok(script.includes('bot_id'), 'script must use bot_id from /members/me for author/dedupe checks');
 });
 
-test('Layer 2: script whitelist matches MAPPED_REASONS from error-reply.ts (I5)', () => {
+test('Layer 2: script whitelist exactly matches MAPPED_REASONS from error-reply.ts — both directions (I5)', () => {
   const script = getFailureStepScript();
-  for (const reason of MAPPED_REASONS) {
-    assert.ok(script.includes(reason), `script whitelist must contain MAPPED_REASONS entry: "${reason}"`);
-  }
+  // Extract quoted patterns from the is_allowed_reason case block (after "case "$1" in")
+  const caseBlock = /case "\$1" in\n([\s\S]*?)return 0/.exec(script)?.[1] ?? '';
+  const casePatterns = [...caseBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]!).sort();
+  const mappedSorted = [...MAPPED_REASONS].sort();
+  assert.deepEqual(
+    casePatterns,
+    mappedSorted,
+    'script case patterns must equal MAPPED_REASONS exactly (add/remove in both places)',
+  );
+});
+
+test('Layer 2: script checks board id against job board ids (I6)', () => {
+  const script = getFailureStepScript();
+  assert.ok(script.includes('.data.board.id'), 'script must read .data.board.id from the action');
+  assert.ok(script.includes('JOBS_BOARD_ID'), 'script must check against JOBS_BOARD_ID');
+  assert.ok(script.includes('PROFILES_BOARD_ID'), 'script must check against PROFILES_BOARD_ID');
+  assert.ok(script.includes('SYSTEM_BOARD_ID'), 'script must check against SYSTEM_BOARD_ID');
+});
+
+test('Layer 2: Reply on failure step env includes board id vars (I6)', () => {
+  const steps = getDoc().jobs['handle']?.steps ?? [];
+  const step = steps.find((s) => s.name === 'Reply on failure');
+  assert.ok(step?.env, 'Reply on failure step must have env');
+  assert.ok('JOBS_BOARD_ID' in step.env!, 'JOBS_BOARD_ID must be in Reply on failure env');
+  assert.ok('PROFILES_BOARD_ID' in step.env!, 'PROFILES_BOARD_ID must be in Reply on failure env');
+  assert.ok('SYSTEM_BOARD_ID' in step.env!, 'SYSTEM_BOARD_ID must be in Reply on failure env');
 });
