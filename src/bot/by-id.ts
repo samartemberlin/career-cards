@@ -2,6 +2,7 @@ import { parseWebhook } from '../serve/gate.ts';
 import { handleCommentNow } from './dispatch.ts';
 import type { DispatchDeps } from './dispatch.ts';
 import { botMarkers } from './marker.ts';
+import { writeErrorReason } from './error-reply.ts';
 import { TrelloError } from '../trello/client.ts';
 import type { Env } from '../pipeline/llm.ts';
 import { createTrelloClient } from '../trello/client.ts';
@@ -60,13 +61,20 @@ export async function byId(id: string, d: ByIdDeps): Promise<number> {
   };
 
   const t0 = d.now().getTime();
-  const status = await handleCommentNow({
-    ...d,
-    api: wrappedApi,
-    maxAgeMs: BOT_ACTION_MAX_AGE_MS,
-    onGate: () => d.log('bot: gate ok'),
-    onVerb: (v) => d.log(`bot: verb ${v}`),
-  }, a);
+  let status: 'handled' | 'dropped' | 'failed';
+  try {
+    status = await handleCommentNow({
+      ...d,
+      api: wrappedApi,
+      maxAgeMs: BOT_ACTION_MAX_AGE_MS,
+      onGate: () => d.log('bot: gate ok'),
+      onVerb: (v) => d.log(`bot: verb ${v}`),
+    }, a);
+  } catch (e) {
+    // bounded() does not throw, so this is a truly unexpected error.
+    writeErrorReason(e, d.env, d.log);
+    throw e;
+  }
 
   if (answeredBeforePost) {
     d.log(`drop ${id}: answered`);
@@ -105,29 +113,31 @@ export async function main(argv: string[], env: Env): Promise<number> {
 
   if (!env.TRELLO_KEY) { process.stderr.write('missing TRELLO_KEY\n'); return 1; }
   if (!env.TRELLO_TOKEN) { process.stderr.write('missing TRELLO_TOKEN\n'); return 1; }
-  const boards = resolveBoards(env);
-  const trello = createTrelloClient({ key: env.TRELLO_KEY, token: env.TRELLO_TOKEN });
-  const api = scopeUserBoards(trello, boards);
-  const me = await api.me();
-
-  const starter = serialStarter(ghRunStarter(env));
-  const net = botNet({ env });
-
-  const deps: ByIdDeps = {
-    api,
-    boards,
-    me,
-    seen: createRecentIds(),
-    now: () => new Date(),
-    log,
-    starter,
-    net,
-    env,
-  };
 
   try {
+    const boards = resolveBoards(env);
+    const trello = createTrelloClient({ key: env.TRELLO_KEY, token: env.TRELLO_TOKEN });
+    const api = scopeUserBoards(trello, boards);
+    const me = await api.me();
+
+    const starter = serialStarter(ghRunStarter(env));
+    const net = botNet({ env });
+
+    const deps: ByIdDeps = {
+      api,
+      boards,
+      me,
+      seen: createRecentIds(),
+      now: () => new Date(),
+      log,
+      starter,
+      net,
+      env,
+    };
+
     return await byId(id, deps);
   } catch (e) {
+    writeErrorReason(e, env, log);
     process.stderr.write(`${redact(e instanceof Error ? e.message : String(e))}\n`);
     return 1;
   }

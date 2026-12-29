@@ -77,6 +77,8 @@ A typical loop: ask *why do I see this card?* or say *not for me, …* → edit 
 
 Ask anything about a card, your Settings, your filters or a run: `/bot what does deferred mean?`. The bot answers without changing anything, with one exception: `/bot is this still open?` moves a card to Closed if the posting has closed. `/bot help` shows example sentences.
 
+If something breaks, the bot still replies on your card with what went wrong and a link to the run log; write the request again as a new comment to retry.
+
 ## What the bot won't do
 
 - **Edit your cards or your Settings.** It tells you what to change; you change it.

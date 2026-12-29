@@ -300,7 +300,7 @@ test('a Trello failure inside the gate is logged, not thrown', async () => {
   const s = await ready(setup());
   s.fake.failNext('GET', /\/cards\/[^/]+\/actions$/, 500, 10);
   await assert.doesNotReject(handleComment(s.deps, action('@samplebot help')));
-  assert.match(s.logs.at(-1)!, /^comment fa4e[0-9a-f]{20} failed: /);
+  assert.ok(s.logs.some((l) => /^comment fa4e[0-9a-f]{20} failed: /.test(l)), 'failure logged');
   assert.deepEqual(s.fake.commentsOn(JOB_CARD), []);
 });
 
@@ -515,4 +515,49 @@ test('@samplebot check on a job card posts a liveness verdict, no model call', a
   assert.match(replyBody, /Couldn't verify if still open:/);
   assert.deepEqual(markerOf(posted[0]!), { actionId: a.id, cls: 'static' });
   assert.equal((await loadUsage(s.api, BOARDS, { botId: s.deps.me.id, now: NOW })).model, 0);
+});
+
+// ── error file ────────────────────────────────────────────────────────────────
+
+test('error file: settings board 404 → BOT_ERROR_FILE written with board-not-found reason', async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'cc-dispatch-test-'));
+  try {
+    const s = await ready(setup());
+    const file = join(dir, 'bot-error.txt');
+    s.deps.env = { ...s.deps.env, BOT_ERROR_FILE: file };
+    const a = action('@samplebot help');
+    s.fake.failNext('GET', /\/boards\/.*\/cards\/open/, 404, 10);
+    await handleComment(s.deps, a);
+    assert.match(readFileSync(file, 'utf8'), /boards in my settings/);
+    assert.deepEqual(s.fake.commentsOn(JOB_CARD), [], 'no Trello reply from Layer 1');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('error file: timeout past grace → BOT_ERROR_FILE written with timeout reason', async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'cc-dispatch-test-'));
+  try {
+    const s = await ready(setup());
+    Object.assign(s.deps, FAST);
+    const file = join(dir, 'bot-error.txt');
+    s.deps.env = { ...s.deps.env, BOT_ERROR_FILE: file };
+    const restore = withHandler('show_last_run', () => new Promise(() => {}));
+    try {
+      const a = action('@samplebot last');
+      await handleComment(s.deps, a);
+      assert.match(readFileSync(file, 'utf8'), /took too long/);
+      assert.deepEqual(s.fake.commentsOn(JOB_CARD), [], 'no Trello reply from Layer 1');
+    } finally {
+      restore();
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
