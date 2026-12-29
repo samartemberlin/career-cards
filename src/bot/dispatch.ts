@@ -24,6 +24,7 @@ import type { UserBoards } from '../trello/scoped.ts';
 import { parseJobLink } from '../trello/cards.ts';
 import { TIMEOUT_REPLY } from './stages/call.ts';
 import { configFixText } from './check.ts';
+import { writeErrorReason } from './error-reply.ts';
 
 export type DispatchDeps = GateDeps & {
   starter: RunStarter; net: NetDeps; env: Env;
@@ -115,6 +116,8 @@ async function bounded(d: DispatchDeps, a: CommentAction): Promise<'handled' | '
   if (await settlesWithin(workVoid, d.commentGraceMs ?? COMMENT_GRACE_MS)) return workResult;
   release.abort();
   d.log(`comment ${a.id} still running after the grace; its writes are refused`);
+  const timeoutErr = Object.assign(new Error('it took too long'), { name: 'TimeoutError' });
+  writeErrorReason(timeoutErr, d.env, d.log);
   return 'failed';
 }
 
@@ -133,6 +136,7 @@ async function handle(d: DispatchDeps, a: CommentAction, signal: AbortSignal, re
     return await respond({ ...d, api: guardWrites(d.api, released), log }, a, signal);
   } catch (e) {
     log(`comment ${a.id} failed: ${firstLine(e)}`);
+    writeErrorReason(e, d.env, log);
     return 'failed';
   }
 }

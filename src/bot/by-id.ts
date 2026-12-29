@@ -2,6 +2,7 @@ import { parseWebhook } from '../serve/gate.ts';
 import { handleCommentNow } from './dispatch.ts';
 import type { DispatchDeps } from './dispatch.ts';
 import { botMarkers } from './marker.ts';
+import { writeErrorReason } from './error-reply.ts';
 import { TrelloError } from '../trello/client.ts';
 import type { Env } from '../pipeline/llm.ts';
 import { createTrelloClient } from '../trello/client.ts';
@@ -60,13 +61,20 @@ export async function byId(id: string, d: ByIdDeps): Promise<number> {
   };
 
   const t0 = d.now().getTime();
-  const status = await handleCommentNow({
-    ...d,
-    api: wrappedApi,
-    maxAgeMs: BOT_ACTION_MAX_AGE_MS,
-    onGate: () => d.log('bot: gate ok'),
-    onVerb: (v) => d.log(`bot: verb ${v}`),
-  }, a);
+  let status: 'handled' | 'dropped' | 'failed';
+  try {
+    status = await handleCommentNow({
+      ...d,
+      api: wrappedApi,
+      maxAgeMs: BOT_ACTION_MAX_AGE_MS,
+      onGate: () => d.log('bot: gate ok'),
+      onVerb: (v) => d.log(`bot: verb ${v}`),
+    }, a);
+  } catch (e) {
+    // bounded() does not throw, so this is a truly unexpected error.
+    writeErrorReason(e, d.env, d.log);
+    throw e;
+  }
 
   if (answeredBeforePost) {
     d.log(`drop ${id}: answered`);

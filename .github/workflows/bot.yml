@@ -155,6 +155,82 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RUN_REF: ${{ github.ref_name }}
+          BOT_ERROR_FILE: ${{ runner.temp }}/bot-error.txt
         run: |
           trap 'echo "elapsed: $((SECONDS * 1000)) ms"' EXIT
           node src/main.ts bot --action "$ACTION_ID"
+
+      # Layer 2: last-resort reply when Layer 1 never ran (checkout failed, OOM, runner killed).
+      # Uses curl + Trello key/token already in the job env; no checkout or node_modules needed.
+      # Limitation: keyword detection uses the default /bot only (can't read Settings here).
+      - name: Reply on failure
+        if: failure() || cancelled()
+        env:
+          TRELLO_KEY: ${{ secrets.TRELLO_KEY }}
+          TRELLO_TOKEN: ${{ secrets.TRELLO_TOKEN }}
+          ACTION_ID: ${{ inputs.action_id }}
+          BOT_USERNAME: ${{ vars.BOT_USERNAME }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          id="${ACTION_ID}"
+          bot_user="${BOT_USERNAME:-}"
+          run_url="${RUN_URL}"
+
+          # Fetch the action; skip quietly if Trello is unreachable
+          action=$(curl -sf \
+            "https://api.trello.com/1/actions/${id}?key=${TRELLO_KEY}&token=${TRELLO_TOKEN}&fields=data,type,memberCreator" \
+            2>/dev/null) || { echo "error-reply: could not fetch action ${id}"; exit 0; }
+
+          action_type=$(echo "$action" | jq -r '.type // empty')
+          [ "$action_type" = "commentCard" ] || { echo "error-reply: not a commentCard (type=${action_type:-none})"; exit 0; }
+
+          comment_text=$(echo "$action" | jq -r '.data.text // empty')
+          author=$(echo "$action" | jq -r '.memberCreator.username // empty')
+          card_id=$(echo "$action" | jq -r '.data.card.id // empty')
+          [ -n "$card_id" ] || { echo "error-reply: missing card id"; exit 0; }
+
+          # Must address the bot: starts with /bot (keyword default) or @<botUsername>
+          addresses_bot=false
+          echo "$comment_text" | grep -qiE '^\s*/bot(\s|$)' && addresses_bot=true
+          if [ -n "$bot_user" ]; then
+            echo "$comment_text" | grep -qiE "@${bot_user}([^A-Za-z0-9_]|\$)" && addresses_bot=true
+          fi
+          [ "$addresses_bot" = "true" ] || { echo "error-reply: does not address bot"; exit 0; }
+
+          # Must not be from the bot itself
+          if [ -n "$bot_user" ] && [ "${author,,}" = "${bot_user,,}" ]; then
+            echo "error-reply: author is the bot"; exit 0
+          fi
+
+          # Fetch card comments; skip if unreachable
+          comments=$(curl -sf \
+            "https://api.trello.com/1/cards/${card_id}/actions?key=${TRELLO_KEY}&token=${TRELLO_TOKEN}&filter=commentCard&limit=50" \
+            2>/dev/null) || { echo "error-reply: could not fetch card comments"; exit 0; }
+
+          # Check if the bot already replied: look for the action's marker in its comments
+          marker_base="https://career-cards.invalid/r/${id}/"
+          already=$(echo "$comments" | jq --arg bot "$bot_user" --arg base "$marker_base" \
+            '[.[] | select(.memberCreator.username | ascii_downcase == ($bot | ascii_downcase)) | .data.text] | any(contains($base))')
+          [ "$already" = "true" ] && { echo "error-reply: already answered"; exit 0; }
+
+          # Build reply with the hidden marker (ZWNJ = U+200C, UTF-8 E2 80 8C)
+          ZWNJ=$'\342\200\214'
+          marker="[${ZWNJ}](https://career-cards.invalid/r/${id}/refusal)"
+          error_file="${RUNNER_TEMP}/bot-error.txt"
+          if [ -s "$error_file" ]; then
+            reason=$(cat "$error_file")
+            msg="Sorry, I couldn't finish this: ${reason}. Try again in a few minutes. Run log: ${run_url}"
+          else
+            msg="Sorry, something went wrong on my side and I couldn't answer. Please try again in a few minutes. Run log: ${run_url}"
+          fi
+          reply=$(printf '%s\n\n%s' "${msg}" "${marker}")
+
+          # Post; never fail the job further
+          curl -sf -X POST \
+            "https://api.trello.com/1/cards/${card_id}/actions/comments" \
+            --data-urlencode "key=${TRELLO_KEY}" \
+            --data-urlencode "token=${TRELLO_TOKEN}" \
+            --data-urlencode "text=${reply}" \
+            -o /dev/null 2>/dev/null \
+            && echo "error-reply: posted for ${id}" \
+            || echo "error-reply: failed to post for ${id}" >&2 || true
