@@ -13,18 +13,26 @@ import { SAMPLE_NAMES, denyBoardListing } from '../../tools/sample/guard.ts';
 import { main } from '../../tools/onboard.ts';
 import { SAMPLE_PROFILES } from '../../tools/sample/profiles.ts';
 import { specOf, templateOf } from '../../src/config/cards.ts';
+import { stripProfilePrefix } from '../../src/trello/list-roles.ts';
 
 const ROLES: Role[] = ['jobs', 'profiles', 'system'];
 const TITLE = { jobs: 'Jobs', profiles: 'Profiles', system: 'System' } as const;
 const SETTINGS_OTHER = '```yaml\ntimezone: Europe/Paris\nproviders: [groq]\nallowed_members: [usera]\n```';
 
-/** Split the new single-board layout into the three-board format used by backward-compat tests. */
+/** Split the new single-board layout into the three-board format used by backward-compat tests.
+ *  Shared and profile lists on the profiles board use bare names (no emoji prefix). */
 function threeBoard(owner: string): Record<Role, BoardLayout> {
   const s = starterLayout(owner);
   const isSystemList = (name: string): boolean => /^\u2699/.test(name);
   return {
     jobs: s.jobs,
-    profiles: { labels: [], lists: s.settings.lists.filter((l) => !isSystemList(l.name)) },
+    profiles: {
+      labels: [],
+      lists: s.settings.lists
+        .filter((l) => !isSystemList(l.name))
+        // In three-board mode, lists use bare names (no 👤 prefix)
+        .map((l) => ({ ...l, name: l.name.startsWith('\u{1F464}') ? stripProfilePrefix(l.name) : l.name })),
+    },
     system: { labels: [], lists: s.settings.lists.filter((l) => isSystemList(l.name)) },
   };
 }
@@ -62,18 +70,18 @@ const full = (): Observed => observedFrom(threeBoard('usera'));
 describe('starter', () => {
   it('has the brief\'s lists and cards', () => {
     assert.deepEqual(STARTER.jobs.lists.map((l) => l.name), ['To apply', 'Applied', 'Interview', 'Rejected', 'Closed', 'Irrelevant']);
-    // Settings board: shared lists (Deal-breakers, Nice to have, About me), 👤 My profile, ⚙️ System, ⚙️ Runs.
+    // Settings board: 👤-prefixed shared lists, 👤 Profile: My profile, ⚙️ System, ⚙️ Runs.
     // Active card is optional and not created by onboarding (Amendment 3).
     assert.deepEqual(STARTER.settings.lists.map((l) => [l.name, l.cards.map((c) => c.name)]), [
-      ['Deal-breakers', ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words']],
-      ['Nice to have', ['Company size', 'Industries I like', 'What matters to me']],
-      ['\u{1F464} My profile', ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip"]],
-      ['About me', ['CV', 'Personal details']],
+      ['\u{1F464} Deal-breakers', ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words']],
+      ['\u{1F464} Nice to have', ['Company size', 'Industries I like', 'What matters to me']],
+      ['\u{1F464} Profile: My profile', ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip"]],
+      ['\u{1F464} About me', ['CV', 'Personal details']],
       ['\u2699\uFE0F System', ['Settings', 'Sources', 'Schedule']],
       ['\u2699\uFE0F Runs', []],
     ]);
     // Questions only: the run refuses until the cards are answered.
-    const details = STARTER.settings.lists[3]!.cards[1]!;  // About me → Personal details
+    const details = STARTER.settings.lists[3]!.cards[1]!;  // 👤 About me → Personal details
     assert.equal(details.desc, templateOf(specOf('details')));
   });
 
@@ -108,6 +116,57 @@ describe('planOnboarding', () => {
     assert.equal(p.actions.filter((a) => a.kind === 'createCard').length, cards);
   });
 
+  const jobsBoard = (name = 'career-cards · Jobs'): ObservedBoard => ({
+    exists: true, id: 'jobs-id', name, permissionLevel: 'private', closed: false, members: ['usera', 'samplebot'],
+    lists: threeBoard('usera').jobs.lists.map((l) => ({ name: l.name, cards: l.cards.map((c) => c.name) })),
+  });
+
+  const singleBoardObserved = (settingsLists: { name: string; cards: string[] }[]): Observed => ({
+    bot: 'samplebot', owner: 'usera', singleBoard: true,
+    boards: {
+      jobs: jobsBoard(),
+      profiles: { exists: true, id: 'settings-id', name: 'career-cards · Settings', permissionLevel: 'private', closed: false, members: ['usera', 'samplebot'], lists: settingsLists },
+      system: { exists: false },
+    },
+    allowedMembers: ['usera'], personalDetails: 3, config: { problems: [] },
+  });
+
+  it('single-board re-onboarding: live layout (bare shared, legacy 👤 profile) creates no lists or cards', () => {
+    // The board was set up before this change: bare shared lists, legacy "👤 My profile".
+    const p = planOnboarding({
+      observed: singleBoardObserved([
+        { name: 'Deal-breakers', cards: ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words'] },
+        { name: 'Nice to have', cards: ['Company size', 'Industries I like', 'What matters to me'] },
+        { name: '\u{1F464} My profile', cards: ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip"] },
+        { name: 'About me', cards: ['CV', 'Personal details'] },
+        { name: '\u2699\uFE0F System', cards: ['Settings', 'Sources', 'Schedule'] },
+        { name: '\u2699\uFE0F Runs', cards: [] },
+      ]),
+      owner: 'usera',
+    });
+    assert.deepEqual(p.refuse, []);
+    assert.deepEqual(p.actions.filter((a) => a.kind === 'createList'), [], 'no new lists on existing board');
+    assert.deepEqual(p.actions.filter((a) => a.kind === 'createCard'), [], 'no new cards on existing board');
+  });
+
+  it('single-board re-onboarding: canonical layout (👤-prefixed shared, 👤 Profile:) creates no lists or cards', () => {
+    // The board was migrated to the new canonical names.
+    const p = planOnboarding({
+      observed: singleBoardObserved([
+        { name: '\u{1F464} Deal-breakers', cards: ['Where & how I work', 'Contract & visa', 'Languages', 'Never these companies or words'] },
+        { name: '\u{1F464} Nice to have', cards: ['Company size', 'Industries I like', 'What matters to me'] },
+        { name: '\u{1F464} Profile: My profile', cards: ["Role names I'd take", 'Words I want / avoid', 'My dream job', "Jobs I'd love / jobs I'd skip"] },
+        { name: '\u{1F464} About me', cards: ['CV', 'Personal details'] },
+        { name: '\u2699\uFE0F System', cards: ['Settings', 'Sources', 'Schedule'] },
+        { name: '\u2699\uFE0F Runs', cards: [] },
+      ]),
+      owner: 'usera',
+    });
+    assert.deepEqual(p.refuse, []);
+    assert.deepEqual(p.actions.filter((a) => a.kind === 'createList'), [], 'no new lists on existing board');
+    assert.deepEqual(p.actions.filter((a) => a.kind === 'createCard'), [], 'no new cards on existing board');
+  });
+
   it('the board owner is not added as a member of the board it creates', () => {
     const p = planOnboarding({ observed: nothing, owner: 'usera' });
     assert.ok(!p.actions.some((a) => a.kind === 'addMember' && a.username === 'usera'));
@@ -125,15 +184,16 @@ describe('planOnboarding', () => {
   });
 
   it('half set up: only the missing cards and lists, edited cards untouched', () => {
+    // In three-board mode, profile lists use bare names (no emoji prefix).
     const o = full();
     const profiles = o.boards.profiles as Extract<ObservedBoard, { exists: true }>;
-    const mine = profiles.lists.find((l) => l.name === '\u{1F464} My profile')!;
+    const mine = profiles.lists.find((l) => l.name === 'My profile')!;
     mine.cards = mine.cards.filter((c) => c !== 'My dream job');
     o.allowedMembers = ['usera'];
     const p = planOnboarding({ observed: o, owner: 'usera' });
     assert.deepEqual(p.refuse, []);
     assert.deepEqual(p.actions.map((a) => a.kind), ['createCard']);
-    assert.ok(p.actions[0]!.kind === 'createCard' && p.actions[0]!.card.name === 'My dream job' && p.actions[0]!.list === '\u{1F464} My profile');
+    assert.ok(p.actions[0]!.kind === 'createCard' && p.actions[0]!.card.name === 'My dream job' && p.actions[0]!.list === 'My profile');
     assert.ok(!JSON.stringify(p.actions).includes('Settings'));
   });
 
@@ -438,7 +498,8 @@ describe('tools/onboard.ts', () => {
     const out = lines.join('\n');
     assert.equal(code, 0, out);
     const willDo = out.slice(out.indexOf('Will do:'), out.indexOf('Check by hand:'));
-    assert.equal(willDo, 'Will do:\n  Settings: create card "My dream job" in "\u{1F464} My profile"\n');
+    // Three-board mode uses bare list names (no emoji prefix)
+    assert.equal(willDo, 'Will do:\n  Settings: create card "My dream job" in "My profile"\n');
     assert.ok(!out.includes('Europe/Paris'));
     assert.deepEqual(fake.requests.filter((r) => r.method !== 'GET'), []);
   });

@@ -147,7 +147,7 @@ describe('applyPlan through the CLI', () => {
     const failing = twoMembers(fake, calls, { failNth: { method: 'POST', path: /^\/cards$/, n: 5 } });
     const first = await cli(fake, state, failing)(['--workspace', WS]);
     assert.equal(first.code, 1, first.out);
-    assert.match(first.out, /failed: Settings: create card "Company size" in "Nice to have"/);
+    assert.match(first.out, /failed: Settings: create card "Company size" in "👤 Nice to have"/);
     assert.equal(state.saves, 2);
     // Ids are saved as each board is created, before anything is put on it.
     assert.ok(calls.findIndex((c) => c.method === 'POST' && c.path === '/lists') > calls.findIndex((c) => c.path === '/boards'));

@@ -7,7 +7,7 @@ import { ConfigInvalid, readSettings, readUserConfig } from '../../src/trello/co
 import type { ConfigProblem } from '../../src/trello/config.ts';
 import type { BoardLayout, CardSpec } from '../sample/layout.ts';
 import { starterLayout } from './starter.ts';
-import { isSystemListName, isRunsListName } from '../../src/trello/list-roles.ts';
+import { isSystemListName, isRunsListName, isSharedListName, isProfileListName, stripProfileEmoji, stripProfilePrefix } from '../../src/trello/list-roles.ts';
 
 export type Role = 'jobs' | 'profiles' | 'system';
 /** system is optional: absent → single-board mode (Settings board = profiles + system). */
@@ -51,6 +51,23 @@ export type OnboardPlan = { refuse: string[]; actions: Action[]; notes: string[]
 const norm = (s: string): string => s.trim().toLowerCase();
 const PERSONAL_EMPTY = 'Personal details is empty: the run will refuse until it lists your name, email, phone';
 
+/** Find an existing board list that matches a starter list by role-based rules (single-board mode)
+ *  or exact case-insensitive name (three-board / jobs mode). */
+function findExistingList(existingLists: ObservedList[], starterName: string, singleBoardProfiles: boolean): ObservedList | undefined {
+  if (!singleBoardProfiles) return existingLists.find((l) => norm(l.name) === norm(starterName));
+  if (isSharedListName(starterName)) {
+    const bare = norm(stripProfileEmoji(starterName));
+    return existingLists.find((l) => norm(stripProfileEmoji(l.name)) === bare);
+  }
+  if (isProfileListName(starterName)) {
+    const profileName = norm(stripProfilePrefix(starterName));
+    return existingLists.find((l) => isProfileListName(l.name) && norm(stripProfilePrefix(l.name)) === profileName);
+  }
+  if (isSystemListName(starterName)) return existingLists.find((l) => isSystemListName(l.name));
+  if (isRunsListName(starterName)) return existingLists.find((l) => isRunsListName(l.name));
+  return existingLists.find((l) => norm(l.name) === norm(starterName));
+}
+
 export function planOnboarding(o: { observed: Observed; owner: string; url?: string; name?: string }): OnboardPlan {
   const { observed } = o;
   const starter = starterLayout(o.owner);
@@ -67,9 +84,15 @@ export function planOnboarding(o: { observed: Observed; owner: string; url?: str
   const isSystemList = (name: string): boolean => isSystemListName(name) || isRunsListName(name);
 
   // In three-board mode, split settings lists into profile-only and system-only layouts.
+  // Three-board deployments use bare list names (no emoji prefix), so strip them.
   const profilesLayout: BoardLayout = singleBoard
     ? starter.settings
-    : { labels: [], lists: starter.settings.lists.filter((l) => !isSystemList(l.name)) };
+    : {
+      labels: [],
+      lists: starter.settings.lists
+        .filter((l) => !isSystemList(l.name))
+        .map((l) => ({ ...l, name: l.name.startsWith('\u{1F464}') ? stripProfilePrefix(l.name) : l.name })),
+    };
   const systemLayout: BoardLayout = { labels: [], lists: starter.settings.lists.filter((l) => isSystemList(l.name)) };
 
   const layoutFor = (role: Role): BoardLayout =>
@@ -114,12 +137,13 @@ export function planOnboarding(o: { observed: Observed; owner: string; url?: str
     const checkAnywhere = !singleBoard && role === 'system';
     const anywhere = checkAnywhere ? new Set(b.lists.flatMap((l) => l.cards.map(norm))) : null;
     for (const ls of layoutFor(role).lists) {
-      const list = b.lists.find((l) => norm(l.name) === norm(ls.name));
-      if (!list && !checkAnywhere) actions.push({ kind: 'createList', board: role, list: ls.name });
-      const inList = new Set((list?.cards ?? []).map(norm));
+      const existing = checkAnywhere ? undefined : findExistingList(b.lists, ls.name, singleBoard && role === 'profiles');
+      if (!existing && !checkAnywhere) actions.push({ kind: 'createList', board: role, list: ls.name });
+      const targetList = existing?.name ?? ls.name;
+      const inList = new Set((existing?.cards ?? []).map(norm));
       for (const card of ls.cards) {
         const there = checkAnywhere ? anywhere!.has(norm(card.name)) : inList.has(norm(card.name));
-        if (!there) actions.push({ kind: 'createCard', board: role, list: ls.name, card });
+        if (!there) actions.push({ kind: 'createCard', board: role, list: targetList, card });
       }
     }
   }
@@ -222,7 +246,7 @@ export async function readBoards(owner: BoardReader, bot: BoardReader, ids: Part
   };
 
   const spec = specOf('details');
-  const aboutMe = read.profiles.lists.find((l) => norm(l.name) === norm(LISTS.aboutMe));
+  const aboutMe = read.profiles.lists.find((l) => norm(stripProfileEmoji(l.name)) === norm(LISTS.aboutMe));
   const details = read.profiles.cards.find((c) => !c.closed && c.idList === aboutMe?.id && norm(c.name) === norm(spec.name));
   if (details) observed.personalDetails = answerOf(spec, details.desc).split('\n').filter((l) => l.trim()).length;
 

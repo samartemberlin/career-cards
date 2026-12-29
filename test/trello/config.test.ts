@@ -196,8 +196,8 @@ test('parseYamlBlock: unknown key with "did you mean" hint', async () => {
 
 // ── I-A: single-board readUserConfig end-to-end ───────────────────────────────
 
-/** Full single-board layout: shared lists, three 👤 profile lists (each with Active + Feedback),
- *  About me, ⚙️ System (Settings + Sources + Schedule), ⚙️ Runs. */
+/** Full single-board layout: shared lists (👤-prefixed), three canonical 👤 Profile: lists (each with Active + Feedback),
+ *  👤 About me, ⚙️ System (Settings + Sources + Schedule), ⚙️ Runs. */
 function singleBoardLayout(): BoardLayout {
   const fill = (s: ReturnType<typeof specOf>) => ({
     name: s.name,
@@ -214,12 +214,12 @@ function singleBoardLayout(): BoardLayout {
   return {
     labels: [],
     lists: [
-      { name: LISTS.dealBreakers, cards: DEAL_BREAKERS.map(fill) },
-      { name: LISTS.niceToHave, cards: NICE_TO_HAVE.map(fill) },
-      profileList('👤 Alpha'),
-      profileList('👤 Beta'),
-      profileList('👤 Gamma'),
-      { name: LISTS.aboutMe, cards: [
+      { name: `👤 ${LISTS.dealBreakers}`, cards: DEAL_BREAKERS.map(fill) },
+      { name: `👤 ${LISTS.niceToHave}`, cards: NICE_TO_HAVE.map(fill) },
+      profileList('👤 Profile: Alpha'),
+      profileList('👤 Profile: Beta'),
+      profileList('👤 Profile: Gamma'),
+      { name: `👤 ${LISTS.aboutMe}`, cards: [
         { name: specOf('cv').name, desc: '# My CV\n\nSoftware engineer in Berlin.\n\n## Experience\n- 2024–now: Some company' },
         { name: specOf('details').name, desc: 'Example Person\nexample@example.com\n+49 30 1234567\nBerlin, Germany' },
       ]},

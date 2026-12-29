@@ -7,6 +7,7 @@ import { readProfilesBoard } from '../../src/trello/profiles-board.ts';
 import { SAMPLE_PROFILES, starterProfiles } from '../../tools/sample/profiles.ts';
 import { LAYOUT } from '../../tools/sample/layout.ts';
 import { DEAL_BREAKERS, NICE_TO_HAVE, PROFILE, ABOUT_ME, LISTS, templateOf, specOf } from '../../src/config/cards.ts';
+import { readUserConfig } from '../../src/trello/config.ts';
 import type { TList, TCard } from '../../src/trello/api.ts';
 import type { BoardLayout } from '../../tools/sample/layout.ts';
 
@@ -270,9 +271,8 @@ test('the CV question asks for the CV text, with no "none" hint', () => {
 
 // ── single-board mode ──────────────────────────────────────────────────────
 
-/** Build a single-board layout: shared lists + 👤 profile lists + ⚙️ System + ⚙️ Runs. */
-function singleBoardLayout(profileListNames: string[] = ['👤 My profile']): BoardLayout {
-  // Use SAMPLE_PROFILES content but rename profile lists to have 👤 prefix.
+/** Build a single-board layout: 👤-prefixed shared lists + 👤 Profile: <name> lists + ⚙️ System + ⚙️ Runs. */
+function singleBoardLayout(profileListNames: string[] = ['👤 Profile: My profile']): BoardLayout {
   const profileLists = profileListNames.map((name) => ({
     name,
     cards: [
@@ -285,10 +285,10 @@ function singleBoardLayout(profileListNames: string[] = ['👤 My profile']): Bo
   return {
     labels: [],
     lists: [
-      { name: LISTS.dealBreakers, cards: DEAL_BREAKERS.map((s) => ({ name: s.name, desc: `${templateOf(s)}\nSome content here.` })) },
-      { name: LISTS.niceToHave, cards: NICE_TO_HAVE.map((s) => ({ name: s.name, desc: `${templateOf(s)}\nSome content here.` })) },
+      { name: `👤 ${LISTS.dealBreakers}`, cards: DEAL_BREAKERS.map((s) => ({ name: s.name, desc: `${templateOf(s)}\nSome content here.` })) },
+      { name: `👤 ${LISTS.niceToHave}`, cards: NICE_TO_HAVE.map((s) => ({ name: s.name, desc: `${templateOf(s)}\nSome content here.` })) },
       ...profileLists,
-      { name: LISTS.aboutMe, cards: [
+      { name: `👤 ${LISTS.aboutMe}`, cards: [
         { name: ABOUT_ME.find(s => s.key === 'cv')!.name, desc: '# My CV\n\nContent editor in Berlin.\n\n## Experience\n- 2023–now: Some job' },
         { name: ABOUT_ME.find(s => s.key === 'details')!.name, desc: 'Example Person\nexample@example.com\n+49 30 1234567' },
       ]},
@@ -303,9 +303,9 @@ function singleBoardLayout(profileListNames: string[] = ['👤 My profile']): Bo
   };
 }
 
-test('single-board mode: realistic layout (Amendment 2) reads correctly', async () => {
+test('single-board mode: realistic layout reads correctly with canonical 👤 Profile: names', async () => {
   const fake = new FakeTrello();
-  const boardId = await seedLayout(fake, singleBoardLayout(['👤 My profile']));
+  const boardId = await seedLayout(fake, singleBoardLayout(['👤 Profile: My profile']));
   const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
   const [lists, cards] = await Promise.all([
     client.lists(boardId, 'open'),
@@ -320,19 +320,22 @@ test('single-board mode: realistic layout (Amendment 2) reads correctly', async 
   assert.equal(warnings.length, 0, `unexpected warnings: ${warnings.join(', ')}`);
 });
 
-test('single-board mode: realistic layout with three 👤 profile lists reads all three', async () => {
+test('single-board mode: three canonical 👤 Profile: lists all read and names are stripped', async () => {
   const fake = new FakeTrello();
-  const boardId = await seedLayout(fake, singleBoardLayout(['👤 My profile', '👤 Freelance', '👤 Part-time']));
+  const boardId = await seedLayout(fake, singleBoardLayout([
+    '👤 Profile: My profile', '👤 Profile: Freelance', '👤 Profile: Part-time',
+  ]));
   const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
   const [lists, cards] = await Promise.all([
     client.lists(boardId, 'open'),
     client.cards(boardId, { filter: 'open' }),
   ]);
-  const { board, problems } = readProfilesBoard(lists, cards, { singleBoard: true });
+  const { board, problems, warnings } = readProfilesBoard(lists, cards, { singleBoard: true });
   assert.equal(problems.length, 0, `unexpected problems: ${problems.map(p => p.message).join(', ')}`);
   assert.ok(board !== null);
   assert.equal(board.profiles.length, 3);
   assert.deepEqual(board.profiles.map(p => p.name), ['My profile', 'Freelance', 'Part-time']);
+  assert.equal(warnings.length, 0, `unexpected warnings: ${warnings.join(', ')}`);
 });
 
 test('single-board mode: ⚙️ System and ⚙️ Runs lists are skipped (not treated as profiles)', async () => {
@@ -391,14 +394,31 @@ test('single-board mode: ignored list without profile-like cards emits no warnin
   assert.equal(warnings.length, 0, `unexpected warnings: ${warnings.join(', ')}`);
 });
 
-test('single-board mode: 👤-prefixed list named after a shared list emits warning', async () => {
+test('single-board mode: 👤 About me is the canonical shared list form, not a warning', async () => {
+  // "👤 About me" is now the canonical form; it should be treated as the shared About me list.
   const fake = new FakeTrello();
-  // "👤 About me" should warn because "About me" is a shared list name
+  const boardId = await seedLayout(fake, singleBoardLayout(['👤 Profile: My profile']));
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const [lists, cards] = await Promise.all([
+    client.lists(boardId, 'open'),
+    client.cards(boardId, { filter: 'open' }),
+  ]);
+  const { board, problems, warnings } = readProfilesBoard(lists, cards, { singleBoard: true });
+  assert.equal(problems.length, 0, `unexpected problems: ${problems.map(p => p.message).join(', ')}`);
+  assert.ok(board !== null);
+  assert.equal(warnings.length, 0, `unexpected warnings: ${warnings.join(', ')}`);
+  // CV from the 👤 About me list should be found
+  assert.ok(board.cv.length > 0, 'CV should be found under 👤 About me');
+});
+
+test('single-board mode: duplicate shared list (bare + 👤-prefixed) is a problem', async () => {
+  // Having both "About me" and "👤 About me" resolves to two About me columns — a problem.
+  const fake = new FakeTrello();
   const layout: BoardLayout = {
     ...singleBoardLayout(),
     lists: [
       ...singleBoardLayout().lists,
-      { name: '👤 About me', cards: [{ name: 'My dream job', desc: 'Looking for a marketing role.' }] },
+      { name: LISTS.aboutMe, cards: [] }, // extra bare-name duplicate
     ],
   };
   const boardId = await seedLayout(fake, layout);
@@ -407,10 +427,10 @@ test('single-board mode: 👤-prefixed list named after a shared list emits warn
     client.lists(boardId, 'open'),
     client.cards(boardId, { filter: 'open' }),
   ]);
-  const { warnings } = readProfilesBoard(lists, cards, { singleBoard: true });
+  const { problems } = readProfilesBoard(lists, cards, { singleBoard: true });
   assert.ok(
-    warnings.some(w => w.includes('👤 About me') && w.includes('shared list')),
-    `expected shared-list prefix warning, got: ${warnings.join(', ')}`,
+    problems.some(p => p.message.includes(LISTS.aboutMe) && p.message.includes('two open columns')),
+    `expected duplicate shared list problem, got: ${problems.map(p => p.message).join(', ')}`,
   );
 });
 
@@ -518,5 +538,177 @@ test('Feedback card is never reported as missing or unexpected', async () => {
   const { problems, warnings } = readProfilesBoard(lists, cards);
   const all = [...problems.map(p => p.message), ...warnings];
   assert.ok(!all.some(m => /feedback/i.test(m)), `unexpected Feedback mention: ${all.join(', ')}`);
+});
+
+// ── canonical vs legacy profile list names ────────────────────────────────────
+
+test('single-board mode: canonical "👤 Profile: <name>" emits no notice', async () => {
+  const fake = new FakeTrello();
+  const boardId = await seedLayout(fake, singleBoardLayout(['👤 Profile: Coordination & events']));
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const [lists, cards] = await Promise.all([
+    client.lists(boardId, 'open'),
+    client.cards(boardId, { filter: 'open' }),
+  ]);
+  const { board, problems, warnings } = readProfilesBoard(lists, cards, { singleBoard: true });
+  assert.equal(problems.length, 0, `unexpected problems: ${problems.map(p => p.message).join(', ')}`);
+  assert.ok(board !== null);
+  assert.equal(board.profiles[0]!.name, 'Coordination & events');
+  assert.equal(warnings.length, 0, `unexpected warnings: ${warnings.join(', ')}`);
+});
+
+test('single-board mode: legacy "👤 <name>" emits a rename notice', async () => {
+  const fake = new FakeTrello();
+  const boardId = await seedLayout(fake, singleBoardLayout(['👤 Coordination & events']));
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const [lists, cards] = await Promise.all([
+    client.lists(boardId, 'open'),
+    client.cards(boardId, { filter: 'open' }),
+  ]);
+  const { board, problems, warnings } = readProfilesBoard(lists, cards, { singleBoard: true });
+  assert.equal(problems.length, 0, `unexpected problems: ${problems.map(p => p.message).join(', ')}`);
+  assert.ok(board !== null);
+  assert.equal(board.profiles[0]!.name, 'Coordination & events');
+  assert.ok(
+    warnings.some(w => w.includes('Coordination & events') && w.includes('👤 Profile:')),
+    `expected rename notice, got: ${warnings.join(', ')}`,
+  );
+});
+
+test('single-board mode: "Profile:" matching is case-insensitive and space after colon optional', async () => {
+  for (const listName of [
+    '👤 Profile: My profile',
+    '👤 profile: My profile',
+    '👤 PROFILE: My profile',
+    '👤 Profile:My profile',           // no space after colon
+    '👤\uFE0F Profile: My profile',    // U+FE0F
+  ]) {
+    const fake = new FakeTrello();
+    const boardId = await seedLayout(fake, singleBoardLayout([listName]));
+    const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+    const [lists, cards] = await Promise.all([
+      client.lists(boardId, 'open'),
+      client.cards(boardId, { filter: 'open' }),
+    ]);
+    const { board, problems, warnings } = readProfilesBoard(lists, cards, { singleBoard: true });
+    assert.equal(problems.length, 0, `${listName}: unexpected problems: ${problems.map(p => p.message).join(', ')}`);
+    assert.ok(board !== null, `${listName}: board is null`);
+    assert.equal(board.profiles[0]!.name, 'My profile', `${listName}: unexpected profile name`);
+    assert.equal(warnings.length, 0, `${listName}: unexpected warnings: ${warnings.join(', ')}`);
+  }
+});
+
+test('single-board mode: shared lists work with both bare and 👤-prefixed names', async () => {
+  // Bare names still work (backward compat for boards not yet migrated)
+  const fake = new FakeTrello();
+  const baseLayout = singleBoardLayout(['👤 Profile: My profile']);
+  const bareLayout: BoardLayout = {
+    ...baseLayout,
+    lists: baseLayout.lists.map((l) =>
+      l.name.startsWith('👤 ') && !l.name.startsWith('👤 Profile:')
+        ? { ...l, name: l.name.slice('👤 '.length) }  // strip 👤 prefix from shared lists
+        : l,
+    ),
+  };
+  const boardId = await seedLayout(fake, bareLayout);
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const [lists, cards] = await Promise.all([
+    client.lists(boardId, 'open'),
+    client.cards(boardId, { filter: 'open' }),
+  ]);
+  const { board, problems, warnings } = readProfilesBoard(lists, cards, { singleBoard: true });
+  assert.equal(problems.length, 0, `unexpected problems: ${problems.map(p => p.message).join(', ')}`);
+  assert.ok(board !== null);
+  assert.equal(warnings.length, 0, `unexpected warnings: ${warnings.join(', ')}`);
+});
+
+test('single-board mode: ignored list warning says "👤 Profile: " not just "👤"', async () => {
+  const fake = new FakeTrello();
+  const layout: BoardLayout = {
+    ...singleBoardLayout(),
+    lists: [
+      ...singleBoardLayout().lists,
+      { name: 'Old profile', cards: [{ name: 'My dream job', desc: 'Looking for a marketing role.' }] },
+    ],
+  };
+  const boardId = await seedLayout(fake, layout);
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const [lists, cards] = await Promise.all([
+    client.lists(boardId, 'open'),
+    client.cards(boardId, { filter: 'open' }),
+  ]);
+  const { warnings } = readProfilesBoard(lists, cards, { singleBoard: true });
+  assert.ok(
+    warnings.some(w => w.includes('Old profile') && w.includes('👤 Profile: ')),
+    `expected warning with "👤 Profile: ", got: ${warnings.join(', ')}`,
+  );
+});
+
+test('single-board mode: duplicate canonical profiles is a problem', async () => {
+  // "👤 Profile: Alice" and "👤 profile: alice" resolve to the same profile name (case-insensitive)
+  const fake = new FakeTrello();
+  const layout = singleBoardLayout(['👤 Profile: Alice', '👤 profile: alice']);
+  const boardId = await seedLayout(fake, layout);
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const [lists, cards] = await Promise.all([
+    client.lists(boardId, 'open'),
+    client.cards(boardId, { filter: 'open' }),
+  ]);
+  const { problems } = readProfilesBoard(lists, cards, { singleBoard: true });
+  assert.ok(
+    problems.some(p => /alice/i.test(p.message) && p.message.includes('two open columns')),
+    `expected duplicate profile problem, got: ${problems.map(p => p.message).join(', ')}`,
+  );
+});
+
+// ── realistic migrated layout via readUserConfig ──────────────────────────────
+
+test('realistic migrated layout reads via readUserConfig with system === profiles', async () => {
+  // The exact layout specified in the brief:
+  // 👤 Deal-breakers, 👤 Nice to have, 👤 Profile: Coordination & events,
+  // 👤 Profile: Communications & publishing, 👤 Profile: Assistant & research support,
+  // 👤 About me, ⚙️ System (Settings, Sources, Schedule), ⚙️ Runs
+  const profileCards = (active: 'yes' | 'no') => PROFILE.filter(s => s.key !== 'active').map(s => ({
+    name: s.name,
+    desc: `${templateOf(s)}\nSome answer here, not just the template.`,
+  })).concat([{ name: 'Active', desc: active }]);
+
+  const layout: BoardLayout = {
+    labels: [],
+    lists: [
+      { name: '👤 Deal-breakers', cards: DEAL_BREAKERS.map(s => ({ name: s.name, desc: `${templateOf(s)}\nSome content here.` })) },
+      { name: '👤 Nice to have', cards: NICE_TO_HAVE.map(s => ({ name: s.name, desc: `${templateOf(s)}\nSome content here.` })) },
+      { name: '👤 Profile: Coordination & events', cards: profileCards('yes') },
+      { name: '👤 Profile: Communications & publishing', cards: profileCards('no') },
+      { name: '👤 Profile: Assistant & research support', cards: profileCards('no') },
+      { name: '👤 About me', cards: [
+        { name: ABOUT_ME.find(s => s.key === 'cv')!.name, desc: '# My CV\n\nContent editor in Berlin.\n\n## Experience\n- 2023–now: Some job' },
+        { name: ABOUT_ME.find(s => s.key === 'details')!.name, desc: 'Example Person\nexample@example.com\n+49 30 1234567' },
+      ]},
+      { name: '⚙️ System', cards: [
+        { name: 'Settings', desc: '```yaml\nproviders: [claude]\ntimezone: Europe/Berlin\nallowed_members: [usera]\nbot_keyword: /bot\n```' },
+        { name: 'Sources', desc: '', checklists: [{ name: 'Add', items: [] }, { name: 'Drop', items: [] }] },
+        { name: 'Schedule', desc: 'Automation rule details here.' },
+      ]},
+      { name: '⚙️ Runs', cards: [] },
+    ],
+  };
+
+  const fake = new FakeTrello();
+  const boardId = await seedLayout(fake, layout);
+  const client = createTrelloClient({ key: 'k', token: 't', fetchImpl: fake.fetch, sleep: async () => {} });
+  const boards = { jobs: 'unused', profiles: boardId, system: boardId };
+  const config = await readUserConfig(client, boards);
+  assert.equal(config.board.profiles.length, 3);
+  assert.deepEqual(config.board.profiles.map(p => p.name), [
+    'Coordination & events',
+    'Communications & publishing',
+    'Assistant & research support',
+  ]);
+  assert.equal(config.board.profiles[0]!.active, true);
+  assert.equal(config.board.profiles[1]!.active, false);
+  assert.equal(config.board.profiles[2]!.active, false);
+  assert.ok(config.board.cv.length > 0, 'CV should be found under 👤 About me');
+  assert.ok(config.notices.length === 0, `unexpected notices: ${config.notices.join(', ')}`);
 });
 

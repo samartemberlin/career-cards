@@ -6,10 +6,12 @@ fix your Settings, and re-apply it.
 
 ## Your boards
 
-**Settings** has one list per profile (one kind of job you're looking for), prefixed with 👤 (e.g. `👤 My profile`),
-with fixed cards you answer in your own words: where you work, roles you'd take, words to avoid, your dream job, and so
-on. Notes in brackets are fine: `Avoid: Werkstudent (unless it's a paid internship for fresh graduates)`. Its
-**⚙️ System** list holds the Settings and Sources cards; its **⚙️ Runs** list shows whether each run worked.
+**Settings** has one list per profile (one kind of job you're looking for), named `👤 Profile: My profile`,
+with fixed cards you answer in your own words: where you work, roles you'd take,
+words to avoid, your dream job, and so on. Notes in brackets are fine: `Avoid: Werkstudent (unless it's a paid
+internship for fresh graduates)`. The shared lists — `👤 Deal-breakers`, `👤 Nice to have`, `👤 About me` — hold
+cards used by every profile. Its **⚙️ System** list holds the Settings and Sources cards; its **⚙️ Runs** list shows
+whether each run worked.
 
 **Jobs**, left to right:
 
@@ -90,8 +92,10 @@ If you set up before this change, you have three boards: Jobs, Profiles, System.
 1. On the System board, open each list menu (⋯) → **Move list** → Board = **Profiles**, position = last. Do this for
    the **System** list (holds Settings and Sources cards) and the **Runs** list.
 2. Rename the moved System list to **⚙️ System** and the Runs list to **⚙️ Runs** (if they don't have those names).
-3. Rename each profile list on the Profiles board to start with **👤 ** (e.g. `👤 My profile`).
-4. Rename the Profiles board to **Settings** (optional, cosmetic).
-5. Close the old System board (Board menu → **Close board**).
-6. In your repo **Settings → Secrets and variables → Actions → Variables**, delete `SYSTEM_BOARD_ID` (or set it to
+3. Rename each shared list: **Deal-breakers** → `👤 Deal-breakers`, **Nice to have** → `👤 Nice to have`,
+   **About me** → `👤 About me`.
+4. Rename each profile list to `👤 Profile: <name>` (e.g. `👤 Profile: My profile`).
+5. Rename the Profiles board to **Settings** (optional, cosmetic).
+6. Close the old System board (Board menu → **Close board**).
+7. In your repo **Settings → Secrets and variables → Actions → Variables**, delete `SYSTEM_BOARD_ID` (or set it to
    the same value as `PROFILES_BOARD_ID`).
