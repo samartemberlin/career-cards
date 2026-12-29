@@ -2,21 +2,27 @@
 // The workflow's "Reply on failure" step (Layer 2) reads that file for the user-facing message.
 import { writeFileSync } from 'node:fs';
 import { TrelloError } from '../trello/client.ts';
-import { secretsFromEnv } from '../run/log.ts';
 import type { Env } from '../pipeline/llm.ts';
 
-/** Maps a caught error to a plain-language reason string, with secrets redacted. */
-export function classifyReason(e: unknown, secrets: string[]): string {
+/** All fixed reasons classifyReason may return; also the workflow's whitelist. */
+export const MAPPED_REASONS = [
+  'my Trello access was refused',
+  'one of the boards in my settings no longer exists (check the board ids)',
+  'it took too long',
+  'the AI providers are busy or out of quota',
+  'something unexpected went wrong',
+] as const;
+
+/** Maps a caught error to one of the MAPPED_REASONS strings. Never returns free text. */
+export function classifyReason(e: unknown): string {
   if (e instanceof TrelloError) {
-    if (e.status === 401 || e.status === 403) return 'my Trello access was refused';
-    if (e.status === 404) return 'one of the boards in my settings no longer exists (check the board ids)';
+    if (e.status === 401 || e.status === 403) return MAPPED_REASONS[0];
+    if (e.status === 404 && e.message.includes('/boards/')) return MAPPED_REASONS[1];
   }
-  if (e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError')) return 'it took too long';
+  if (e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError')) return MAPPED_REASONS[2];
   const msg = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-  if (/quota|rate.?limit|overloaded/i.test(msg)) return 'the AI providers are busy or out of quota';
-  let reason = msg.split('\n')[0]!;
-  for (const s of secrets) reason = reason.split(s).join('***');
-  return reason.slice(0, 200);
+  if (/quota|rate.?limit|overloaded/i.test(msg)) return MAPPED_REASONS[3];
+  return MAPPED_REASONS[4];
 }
 
 /**
@@ -27,8 +33,7 @@ export function classifyReason(e: unknown, secrets: string[]): string {
 export function writeErrorReason(e: unknown, env: Env, log: (s: string) => void): void {
   const file = env['BOT_ERROR_FILE'];
   if (!file) return;
-  const secrets = secretsFromEnv(env);
-  const reason = classifyReason(e, secrets);
+  const reason = classifyReason(e);
   try {
     writeFileSync(file, reason);
   } catch (we) {

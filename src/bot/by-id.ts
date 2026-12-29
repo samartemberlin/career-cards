@@ -113,29 +113,31 @@ export async function main(argv: string[], env: Env): Promise<number> {
 
   if (!env.TRELLO_KEY) { process.stderr.write('missing TRELLO_KEY\n'); return 1; }
   if (!env.TRELLO_TOKEN) { process.stderr.write('missing TRELLO_TOKEN\n'); return 1; }
-  const boards = resolveBoards(env);
-  const trello = createTrelloClient({ key: env.TRELLO_KEY, token: env.TRELLO_TOKEN });
-  const api = scopeUserBoards(trello, boards);
-  const me = await api.me();
-
-  const starter = serialStarter(ghRunStarter(env));
-  const net = botNet({ env });
-
-  const deps: ByIdDeps = {
-    api,
-    boards,
-    me,
-    seen: createRecentIds(),
-    now: () => new Date(),
-    log,
-    starter,
-    net,
-    env,
-  };
 
   try {
+    const boards = resolveBoards(env);
+    const trello = createTrelloClient({ key: env.TRELLO_KEY, token: env.TRELLO_TOKEN });
+    const api = scopeUserBoards(trello, boards);
+    const me = await api.me();
+
+    const starter = serialStarter(ghRunStarter(env));
+    const net = botNet({ env });
+
+    const deps: ByIdDeps = {
+      api,
+      boards,
+      me,
+      seen: createRecentIds(),
+      now: () => new Date(),
+      log,
+      starter,
+      net,
+      env,
+    };
+
     return await byId(id, deps);
   } catch (e) {
+    writeErrorReason(e, env, log);
     process.stderr.write(`${redact(e instanceof Error ? e.message : String(e))}\n`);
     return 1;
   }

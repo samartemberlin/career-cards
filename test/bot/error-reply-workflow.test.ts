@@ -1,11 +1,13 @@
 // Tests that Layer 2 (bot.yml "Reply on failure" step) uses the same marker format as marker.ts.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { execSync } from 'node:child_process';
 import { load as yamlLoad } from 'js-yaml';
 import { formatMarker } from '../../src/bot/marker.ts';
+import { MAPPED_REASONS } from '../../src/bot/error-reply.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const BOT_YML = join(ROOT, '.github', 'workflows', 'bot.yml');
@@ -84,14 +86,36 @@ test('Layer 2: shellcheck passes (if shellcheck is installed)', () => {
     return; // shellcheck not installed; skip
   }
   const script = getFailureStepScript();
-  const tmp = join(ROOT, '.superpowers', 'bot-failure-step.sh');
-  writeFileSync(tmp, `#!/bin/bash\n${script}`);
+  const tmpDir = mkdtempSync(join(tmpdir(), 'cc-shellcheck-'));
+  const tmp = join(tmpDir, 'bot-failure-step.sh');
   try {
+    writeFileSync(tmp, `#!/bin/bash\n${script}`);
     execSync(`${shellcheckPath} --severity=warning --shell=bash "${tmp}"`, { encoding: 'utf8' });
   } catch (e) {
     const output = (e as { stdout?: string; stderr?: string }).stdout ?? (e as Error).message;
     assert.fail(`shellcheck found issues:\n${output}`);
   } finally {
-    unlinkSync(tmp);
+    rmSync(tmpDir, { recursive: true });
+  }
+});
+
+test('Layer 2: script action fetch uses correct Trello query fields (C1)', () => {
+  const script = getFailureStepScript();
+  assert.ok(
+    script.includes('fields=id,type,date,idMemberCreator,data&memberCreator=true&memberCreator_fields=username'),
+    'script must use the same Trello action fields as client.ts',
+  );
+});
+
+test('Layer 2: script fetches bot identity from /members/me (I2)', () => {
+  const script = getFailureStepScript();
+  assert.ok(script.includes('/members/me'), 'script must call /members/me to get bot identity');
+  assert.ok(script.includes('bot_id'), 'script must use bot_id from /members/me for author/dedupe checks');
+});
+
+test('Layer 2: script whitelist matches MAPPED_REASONS from error-reply.ts (I5)', () => {
+  const script = getFailureStepScript();
+  for (const reason of MAPPED_REASONS) {
+    assert.ok(script.includes(reason), `script whitelist must contain MAPPED_REASONS entry: "${reason}"`);
   }
 });

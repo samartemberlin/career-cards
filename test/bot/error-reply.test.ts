@@ -3,57 +3,62 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { classifyReason, writeErrorReason } from '../../src/bot/error-reply.ts';
+import { classifyReason, writeErrorReason, MAPPED_REASONS } from '../../src/bot/error-reply.ts';
 import { TrelloError } from '../../src/trello/client.ts';
 
 // ── classifyReason ────────────────────────────────────────────────────────────
 
 test('classifyReason: Trello 401 → access refused', () => {
-  assert.equal(classifyReason(new TrelloError(401, 'GET', '/boards/x/cards', 'unauthorized'), []), 'my Trello access was refused');
+  assert.equal(classifyReason(new TrelloError(401, 'GET', '/boards/x/cards', 'unauthorized')), 'my Trello access was refused');
 });
 
 test('classifyReason: Trello 403 → access refused', () => {
-  assert.equal(classifyReason(new TrelloError(403, 'GET', '/boards/x', 'forbidden'), []), 'my Trello access was refused');
+  assert.equal(classifyReason(new TrelloError(403, 'GET', '/boards/x', 'forbidden')), 'my Trello access was refused');
 });
 
-test('classifyReason: Trello 404 → board not found', () => {
-  assert.match(classifyReason(new TrelloError(404, 'GET', '/boards/x/cards', 'not found'), []), /boards in my settings/);
+test('classifyReason: Trello 404 on board → board not found', () => {
+  assert.match(classifyReason(new TrelloError(404, 'GET', '/boards/x/cards', 'not found')), /boards in my settings/);
+});
+
+test('classifyReason: Trello 404 on non-board path → unexpected', () => {
+  assert.equal(classifyReason(new TrelloError(404, 'GET', '/cards/x', 'not found')), MAPPED_REASONS[4]);
 });
 
 test('classifyReason: AbortError → it took too long', () => {
   const e = Object.assign(new Error('aborted'), { name: 'AbortError' });
-  assert.equal(classifyReason(e, []), 'it took too long');
+  assert.equal(classifyReason(e), 'it took too long');
 });
 
 test('classifyReason: TimeoutError → it took too long', () => {
   const e = Object.assign(new Error('it took too long'), { name: 'TimeoutError' });
-  assert.equal(classifyReason(e, []), 'it took too long');
+  assert.equal(classifyReason(e), 'it took too long');
 });
 
 test('classifyReason: quota message → AI providers busy', () => {
-  assert.match(classifyReason(new Error('overloaded: request quota exceeded'), []), /AI providers/);
+  assert.match(classifyReason(new Error('overloaded: request quota exceeded')), /AI providers/);
 });
 
 test('classifyReason: rate-limit message → AI providers busy', () => {
-  assert.match(classifyReason(new Error('rate limit reached'), []), /AI providers/);
+  assert.match(classifyReason(new Error('rate limit reached')), /AI providers/);
 });
 
-test('classifyReason: other error → first line only, second line ignored', () => {
+test('classifyReason: unmapped error → something unexpected went wrong (never free text)', () => {
   const e = new Error('Some random error\nSecond line ignored');
-  assert.ok(!classifyReason(e, []).includes('Second'), 'only first line');
+  assert.equal(classifyReason(e), MAPPED_REASONS[4]);
 });
 
-test('classifyReason: reason capped at 200 chars', () => {
-  const e = new Error('x'.repeat(300));
-  assert.ok(classifyReason(e, []).length <= 200);
-});
-
-test('classifyReason: secret in message is redacted', () => {
-  const secret = 'tok-secret-0000000000000';
-  const e = new Error(`auth failed token=${secret}`);
-  const r = classifyReason(e, [secret]);
-  assert.ok(!r.includes(secret), `secret must be redacted; got: ${r}`);
-  assert.ok(r.includes('***'));
+test('classifyReason: always returns one of the MAPPED_REASONS', () => {
+  const cases: unknown[] = [
+    new TrelloError(500, 'GET', '/boards/x', 'oops'),
+    new Error('x'.repeat(300)),
+    'a string error',
+    null,
+    42,
+  ];
+  for (const c of cases) {
+    const r = classifyReason(c);
+    assert.ok(MAPPED_REASONS.includes(r as (typeof MAPPED_REASONS)[number]), `expected mapped reason, got: ${r}`);
+  }
 });
 
 // ── writeErrorReason ──────────────────────────────────────────────────────────
@@ -71,14 +76,14 @@ test('writeErrorReason: writes reason to BOT_ERROR_FILE', () => {
   });
 });
 
-test('writeErrorReason: redacts secrets in the written file', () => {
+test('writeErrorReason: secrets are not in the written file (unmapped errors become fixed string)', () => {
   withTmpDir((dir) => {
     const file = join(dir, 'bot-error.txt');
     const secret = 'tok-secret-xxxxxxxxxxxxxxxxxx';
     writeErrorReason(new Error(`bad token=${secret}`), { BOT_ERROR_FILE: file, TRELLO_TOKEN: secret }, () => {});
     const content = readFileSync(file, 'utf8');
     assert.ok(!content.includes(secret), 'secret must not appear in file');
-    assert.ok(content.includes('***'));
+    assert.equal(content, MAPPED_REASONS[4]);
   });
 });
 

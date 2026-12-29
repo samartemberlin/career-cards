@@ -169,68 +169,97 @@ jobs:
           TRELLO_KEY: ${{ secrets.TRELLO_KEY }}
           TRELLO_TOKEN: ${{ secrets.TRELLO_TOKEN }}
           ACTION_ID: ${{ inputs.action_id }}
-          BOT_USERNAME: ${{ vars.BOT_USERNAME }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           id="${ACTION_ID}"
-          bot_user="${BOT_USERNAME:-}"
           run_url="${RUN_URL}"
+
+          # Validate action id; skip quietly on bad input
+          [[ "$id" =~ ^[0-9a-f]{24}$ ]] || { echo "error-reply: malformed action id"; exit 0; }
+
+          # Fetch the bot's own identity; needed for author and dedupe checks
+          me=$(curl -sf \
+            "https://api.trello.com/1/members/me?key=${TRELLO_KEY}&token=${TRELLO_TOKEN}&fields=id,username" \
+            2>/dev/null) || { echo "error-reply: could not fetch bot identity"; exit 0; }
+          bot_id=$(echo "$me" | jq -r '.id // empty' 2>/dev/null) || { echo "error-reply: could not parse me"; exit 0; }
+          bot_username=$(echo "$me" | jq -r '.username // empty' 2>/dev/null) || { echo "error-reply: could not parse me"; exit 0; }
+          [ -n "$bot_id" ] || { echo "error-reply: missing bot id"; exit 0; }
 
           # Fetch the action; skip quietly if Trello is unreachable
           action=$(curl -sf \
-            "https://api.trello.com/1/actions/${id}?key=${TRELLO_KEY}&token=${TRELLO_TOKEN}&fields=data,type,memberCreator" \
+            "https://api.trello.com/1/actions/${id}?key=${TRELLO_KEY}&token=${TRELLO_TOKEN}&fields=id,type,date,idMemberCreator,data&memberCreator=true&memberCreator_fields=username" \
             2>/dev/null) || { echo "error-reply: could not fetch action ${id}"; exit 0; }
 
-          action_type=$(echo "$action" | jq -r '.type // empty')
+          action_type=$(echo "$action" | jq -r '.type // empty' 2>/dev/null) || { echo "error-reply: could not parse action"; exit 0; }
           [ "$action_type" = "commentCard" ] || { echo "error-reply: not a commentCard (type=${action_type:-none})"; exit 0; }
 
-          comment_text=$(echo "$action" | jq -r '.data.text // empty')
-          author=$(echo "$action" | jq -r '.memberCreator.username // empty')
-          card_id=$(echo "$action" | jq -r '.data.card.id // empty')
+          comment_text=$(echo "$action" | jq -r '.data.text // ""' 2>/dev/null) || { echo "error-reply: could not parse comment text"; exit 0; }
+          author_id=$(echo "$action" | jq -r '.idMemberCreator // ""' 2>/dev/null) || true
+          card_id=$(echo "$action" | jq -r '.data.card.id // ""' 2>/dev/null) || { echo "error-reply: could not parse card id"; exit 0; }
           [ -n "$card_id" ] || { echo "error-reply: missing card id"; exit 0; }
 
-          # Must address the bot: starts with /bot (keyword default) or @<botUsername>
+          # Must not be from the bot itself (compare by member id)
+          [ -z "$author_id" ] || [ "$author_id" != "$bot_id" ] || { echo "error-reply: author is the bot"; exit 0; }
+
+          # Must address the bot: first non-blank line starts with /bot, or text mentions @<bot_username>
           addresses_bot=false
-          echo "$comment_text" | grep -qiE '^\s*/bot(\s|$)' && addresses_bot=true
-          if [ -n "$bot_user" ]; then
-            echo "$comment_text" | grep -qiE "@${bot_user}([^A-Za-z0-9_]|\$)" && addresses_bot=true
+          first_line=$(printf '%s' "$comment_text" | awk 'NF{print; exit}')
+          printf '%s' "$first_line" | grep -qiE '^\s*/bot(\s|$)' && addresses_bot=true
+          if [ -n "$bot_username" ]; then
+            printf '%s' "$comment_text" | grep -qiE "(^|[^A-Za-z0-9_])@${bot_username}([^A-Za-z0-9_]|\$)" && addresses_bot=true
           fi
           [ "$addresses_bot" = "true" ] || { echo "error-reply: does not address bot"; exit 0; }
-
-          # Must not be from the bot itself
-          if [ -n "$bot_user" ] && [ "${author,,}" = "${bot_user,,}" ]; then
-            echo "error-reply: author is the bot"; exit 0
-          fi
 
           # Fetch card comments; skip if unreachable
           comments=$(curl -sf \
             "https://api.trello.com/1/cards/${card_id}/actions?key=${TRELLO_KEY}&token=${TRELLO_TOKEN}&filter=commentCard&limit=50" \
             2>/dev/null) || { echo "error-reply: could not fetch card comments"; exit 0; }
 
-          # Check if the bot already replied: look for the action's marker in its comments
+          # Check if the bot already replied: look for the action's marker in the bot's comments (compare by member id)
           marker_base="https://career-cards.invalid/r/${id}/"
-          already=$(echo "$comments" | jq --arg bot "$bot_user" --arg base "$marker_base" \
-            '[.[] | select(.memberCreator.username | ascii_downcase == ($bot | ascii_downcase)) | .data.text] | any(contains($base))')
+          already=$(echo "$comments" | jq --arg bot_id "$bot_id" --arg base "$marker_base" \
+            '[.[] | select(.idMemberCreator == $bot_id) | .data.text] | any(contains($base))' 2>/dev/null) || already="false"
           [ "$already" = "true" ] && { echo "error-reply: already answered"; exit 0; }
 
           # Build reply with the hidden marker (ZWNJ = U+200C, UTF-8 E2 80 8C)
           ZWNJ=$'\342\200\214'
           marker="[${ZWNJ}](https://career-cards.invalid/r/${id}/refusal)"
           error_file="${RUNNER_TEMP}/bot-error.txt"
+          # Whitelist: only use the reason if it exactly matches one of the fixed sentences from classifyReason
+          # (see src/bot/error-reply.ts MAPPED_REASONS; enforced by test/bot/error-reply-workflow.test.ts)
+          is_allowed_reason() {
+            case "$1" in
+              "my Trello access was refused"|\
+              "one of the boards in my settings no longer exists (check the board ids)"|\
+              "it took too long"|\
+              "the AI providers are busy or out of quota"|\
+              "something unexpected went wrong")
+                return 0 ;;
+              *)
+                return 1 ;;
+            esac
+          }
           if [ -s "$error_file" ]; then
             reason=$(cat "$error_file")
-            msg="Sorry, I couldn't finish this: ${reason}. Try again in a few minutes. Run log: ${run_url}"
+            if is_allowed_reason "$reason"; then
+              msg="Sorry, I couldn't finish this: ${reason}. Please write your request again as a new comment. Run log: ${run_url}"
+            else
+              msg="Sorry, something went wrong on my side and I couldn't answer. Please write your request again as a new comment. Run log: ${run_url}"
+            fi
           else
-            msg="Sorry, something went wrong on my side and I couldn't answer. Please try again in a few minutes. Run log: ${run_url}"
+            msg="Sorry, something went wrong on my side and I couldn't answer. Please write your request again as a new comment. Run log: ${run_url}"
           fi
           reply=$(printf '%s\n\n%s' "${msg}" "${marker}")
 
-          # Post; never fail the job further
-          curl -sf -X POST \
+          # Post; log status, never fail the job further
+          http_status=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
             "https://api.trello.com/1/cards/${card_id}/actions/comments" \
             --data-urlencode "key=${TRELLO_KEY}" \
             --data-urlencode "token=${TRELLO_TOKEN}" \
             --data-urlencode "text=${reply}" \
-            -o /dev/null 2>/dev/null \
-            && echo "error-reply: posted for ${id}" \
-            || echo "error-reply: failed to post for ${id}" >&2 || true
+            2>/dev/null) || true
+          if [ "${http_status:-0}" = "200" ]; then
+            echo "error-reply: posted for ${id}"
+          else
+            echo "error-reply: failed to post for ${id} (http ${http_status:-0})" >&2
+          fi || true
