@@ -16,7 +16,7 @@ with the owner's agreement. Each line names where it is enforced.
    model, decides what runs.
 5. **Reply text is checked by code, not the model.** Every bot comment is built in [reply.ts](src/bot/reply.ts): markup
    escaped, links limited to the request's and the card's own.
-   **Exception (owner sign-off needed in PR):** the workflow's `Reply on failure` step posts one fixed failure reply
+   **Exception:** the workflow's `Reply on failure` step posts one fixed failure reply
    outside `reply.ts` (Invariant 5) and outside `scoped.ts` (Invariant 6). Its text is limited to a whitelist of
    sentences from [src/bot/error-reply.ts MAPPED_REASONS](src/bot/error-reply.ts) plus a GitHub run-log link.
    Instead of `scoped.ts`, the step reads `.data.board.id` from the action and skips if it does not match one of
